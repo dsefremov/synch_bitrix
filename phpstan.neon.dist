@@ -1,0 +1,7 @@
+parameters:
+    level: max
+    paths:
+        - local/modules/dsefremov.tasksync/lib
+        - tests
+    # install/index.php, options.php, include.php зависят от ядра Битрикс (его нет в репозитории):
+    # для них в CI только php -l; полноценная проверка — установкой модуля на стендах.
