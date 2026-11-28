@@ -1,0 +1,15 @@
+-- Заготовка реестра GUID (ARCH.md 3.1, 3.12.2). Полный набор таблиц (состояние, outbox, inbox,
+-- журнал конфликтов, курсоры) добавляется на этапе «Ядро» (#13, #15).
+CREATE TABLE IF NOT EXISTS b_tasksync_guid (
+    ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    GUID BINARY(16) NOT NULL,
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    LOCAL_ID BIGINT UNSIGNED NULL,
+    ORIGIN_NODE VARCHAR(32) NOT NULL,
+    STATE VARCHAR(16) NOT NULL DEFAULT 'active',
+    CREATED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UPDATED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (ID),
+    UNIQUE KEY ux_tasksync_guid (GUID),
+    UNIQUE KEY ux_tasksync_guid_local (ENTITY_TYPE, LOCAL_ID)
+);
