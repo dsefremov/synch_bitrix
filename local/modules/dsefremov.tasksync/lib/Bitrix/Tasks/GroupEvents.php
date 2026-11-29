@@ -37,10 +37,21 @@ final class GroupEvents
         self::record($group > 0 ? $group : self::groupOf($id, $fields));
     }
 
-    /** @param array<string, mixed> $relation */
+    /**
+     * Событие приходит до удаления связи (socialnetwork 26.x): снимок — в конце хита, когда связи уже нет.
+     *
+     * @param array<string, mixed> $relation
+     */
     public static function onUserToGroupDelete(mixed $id, mixed $relation = []): void
     {
-        self::record(\is_array($relation) ? (int) ($relation['GROUP_ID'] ?? 0) : 0);
+        $group = \is_array($relation) ? (int) ($relation['GROUP_ID'] ?? 0) : 0;
+        if ($group <= 0 || SyncContext::isApplying()) {
+            return;
+        }
+        $user = ActingUser::current();
+        \Bitrix\Main\Application::getInstance()->addBackgroundJob(static function () use ($group, $user): void {
+            self::record($group, $user);
+        });
     }
 
     private static function groupOf(mixed $relationId, mixed $fields): int
@@ -53,7 +64,7 @@ final class GroupEvents
         return (int) ($row['GROUP_ID'] ?? 0);
     }
 
-    private static function record(int $group): void
+    private static function record(int $group, ?int $user = null): void
     {
         if ($group <= 0 || SyncContext::isApplying()) {
             return;
@@ -61,7 +72,7 @@ final class GroupEvents
         try {
             $f = ServiceFactory::get();
             if ($f->node->registry->findByLocal(GroupHandler::TYPE, $group) !== null) {
-                $f->recorder->onLocalChange(GroupHandler::TYPE, $group, Envelope::OP_UPSERT, ActingUser::current());
+                $f->recorder->onLocalChange(GroupHandler::TYPE, $group, Envelope::OP_UPSERT, $user ?? ActingUser::current());
             }
         } catch (\Throwable $e) {
             AddMessage2Log(sprintf('[tasksync] группа %d: %s', $group, $e->getMessage()), Module::ID);
