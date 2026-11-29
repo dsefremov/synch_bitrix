@@ -36,6 +36,16 @@ final class AdminPagesTest extends TestCase
         self::assertSame([], glob($root . '/bitrix/admin/*') ?: []);
     }
 
+    public function testInstallerLoadsAdminFilesWithoutModuleAutoload(): void
+    {
+        // удаление из CLI (e2e-migrate) идёт без includeModule: класс должен подключаться самим установщиком
+        $src = (string) file_get_contents(self::DIR . '/install/index.php');
+        foreach (['InstallFiles', 'UnInstallFiles'] as $method) {
+            self::assertMatchesRegularExpression('/function ' . $method . '\(\): bool\s*\{[^}]*require_once dirname\(__DIR__\) \. \'\/lib\/Bitrix\/Admin\/AdminFiles\.php\';[^}]*AdminFiles::/s', $src, $method);
+        }
+        self::assertFileExists(self::DIR . '/lib/Bitrix/Admin/AdminFiles.php');
+    }
+
     public function testActionsRequireSessidAndWriteRight(): void
     {
         foreach (AdminFiles::PAGES as $page) {
