@@ -85,7 +85,7 @@ final class Hello
             $node->cursors->set(Node::cursor('peer_restore_epoch', $node->peerNodeId), $hello['restore_epoch']);
         }
         if (\is_string($hello['clock'] ?? null)) {
-            $node->clock->receive(\Dsefremov\Tasksync\Clock\Hlc::parse($hello['clock']));
+            $node->clock->receive(\Dsefremov\Tasksync\Clock\Hlc::parse($hello['clock']), peerNow: true);
         }
         if (\is_int($hello['deps_epoch'] ?? null)) {
             $seen = Node::cursor('peer_deps_epoch', $node->peerNodeId);

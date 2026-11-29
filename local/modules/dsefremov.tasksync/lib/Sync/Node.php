@@ -69,7 +69,7 @@ final class Node
         $this->signalLog = new SqlSignalLog($db);
         $this->dirty = new SqlDirtyList($db);
         $this->clock = new HlcClock($nodeId, $time, onSkew: function (int $aheadMs): void {
-            $this->signal(SqlSignalLog::CLOCK_SKEW, sprintf('часы пира впереди на %+d мс (нужен NTP)', $aheadMs));
+            $this->signal(SqlSignalLog::CLOCK_SKEW, sprintf('часы пира %s на %d мс (нужен NTP)', $aheadMs > 0 ? 'впереди' : 'отстают', abs($aheadMs)));
         });
     }
 

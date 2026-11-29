@@ -75,7 +75,20 @@ final class HlcTest extends TestCase
         });
         $clock->receive(new Hlc(1_005_000, 0, 'b24b'));
         $clock->receive(new Hlc(1_005_001, 0, 'b24b'));
-        $clock->receive(new Hlc(994_000, 0, 'b24b'));
+        $clock->receive(new Hlc(994_000, 0, 'b24b'), peerNow: true); // текущее время пира (hello): отстаёт на 6 с
         self::assertSame([5001, -6000], $signals);
+    }
+
+    /** Ручной replay / повтор доставки: старая метка события — не расхождение часов (раньше «впереди на -27867 мс») */
+    public function testOldEventStampIsNotClockSkew(): void
+    {
+        $signals = [];
+        $time = new FakeTime(100_000_000);
+        $clock = new HlcClock('b24a', $time, onSkew: static function (int $ms) use (&$signals): void {
+            $signals[] = $ms;
+        });
+        $clock->receive(new Hlc(100_000_000 - 27_867, 0, 'b24b'));
+        $clock->receive(new Hlc(100_000_000 - 86_400_000, 0, 'b24b'));
+        self::assertSame([], $signals);
     }
 }

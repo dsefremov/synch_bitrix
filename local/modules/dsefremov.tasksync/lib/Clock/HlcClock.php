@@ -7,6 +7,9 @@ namespace Dsefremov\Tasksync\Clock;
 /**
  * Часы узла. now() — метка локальной правки; receive() — учёт входящей метки:
  * отклоняет метки дальше maxFutureMs (по умолчанию 10 мин) и сообщает о расхождении больше skewAlertMs (5 с).
+ * Метка события может быть сколь угодно старой (повтор доставки, ручной replay) — это не расхождение часов,
+ * поэтому по меткам событий сигналит только «пир впереди»; «пир отстаёт» видно лишь по текущему времени
+ * пира (hello, $peerNow = true).
  */
 final class HlcClock
 {
@@ -43,15 +46,19 @@ final class HlcClock
         return new Hlc($this->lastWall, $this->lastCounter, $this->node);
     }
 
-    /** Учесть метку другого узла; возвращает новую локальную метку (после неё) */
-    public function receive(Hlc $remote): Hlc
+    /**
+     * Учесть метку другого узла; возвращает новую локальную метку (после неё).
+     *
+     * @param bool $peerNow метка — текущее время пира (hello), а не время события
+     */
+    public function receive(Hlc $remote, bool $peerNow = false): Hlc
     {
         $wall = $this->time->nowMs();
         $ahead = $remote->wallMs - $wall;
         if ($ahead > $this->maxFutureMs) {
             throw new FutureEventException(sprintf('Метка %s опережает часы узла на %d мс', $remote, $ahead));
         }
-        if (abs($ahead) > $this->skewAlertMs && $this->onSkew !== null) {
+        if ($this->onSkew !== null && ($ahead > $this->skewAlertMs || ($peerNow && -$ahead > $this->skewAlertMs))) {
             ($this->onSkew)($ahead);
         }
         $maxWall = max($wall, $this->lastWall, $remote->wallMs);
