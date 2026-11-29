@@ -49,10 +49,10 @@ up
 echo "пауза 37 с: повтор задачи после backoff (30 с ±20 %)"; sleep 37
 for i in $(seq 12); do
     work $A >/dev/null || true; work $B >/dev/null || true
-    [ "$(t $B state | q "any(x['GUID']==sys.argv[2] for x in d['inbox_parked'])" "$GT")" = "True" ] && break
+    [ "$(t $B state | q "any(x['GUID']==sys.argv[2].replace('-','') for x in d['inbox_parked'])" "$GT")" = "True" ] && break
     sleep 5
 done
-ok "$B: задача ждёт зависимость (parked)" $B "any(x['GUID']==sys.argv[2] for x in d['inbox_parked'])" "$GT"
+ok "$B: задача ждёт зависимость (parked)" $B "any(x['GUID']==sys.argv[2].replace('-','') for x in d['inbox_parked'])" "$GT"
 ok "$B: задачи ещё нет" $B "not any(x['TITLE']=='TS: DEP-исполнитель потерян' for x in d['tasks'])"
 ok "$B: запроса ещё не было (меньше минуты ожидания)" $B "not any(x['CODE']=='dependency_requested' for x in d['signals'])"
 
