@@ -6,6 +6,7 @@ namespace Dsefremov\Tasksync\Initial;
 
 use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
+use Dsefremov\Tasksync\Entity\ContentAddressedHandler;
 use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
@@ -103,7 +104,7 @@ final class InitialSync
     private function stampType(string $type, bool $dryRun, ?int $left, int $batch): array
     {
         $handler = $this->node->handlers->get($type);
-        $counts = ['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0];
+        $counts = ['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0, 'same_content' => 0];
         $anomalies = [];
         $progress = $this->node->initial->progress(self::PHASE_STAMP, $type);
         $after = $progress['done'] ? 0 : $progress['last_id'];
@@ -135,6 +136,10 @@ final class InitialSync
                     $empty = self::emptyRequired($type, $snapshot);
                     if ($empty !== null) {
                         $anomalies[] = ['type' => $type, 'local_id' => $id, 'code' => 'empty_' . strtolower($empty), 'message' => 'пустое обязательное поле ' . $empty];
+                    }
+                    if ($handler instanceof ContentAddressedHandler && $this->sameContentKnown($handler, $type, $id)) {
+                        ++$counts['same_content']; // копия известного файла — GUID оригинала (как NodeRefs), без своей записи
+                        continue;
                     }
                     if ($dryRun) {
                         ++$counts['will_stamp'];
@@ -171,6 +176,18 @@ final class InitialSync
         }
 
         return [$counts, $anomalies, $left];
+    }
+
+    private function sameContentKnown(ContentAddressedHandler $handler, string $type, int $id): bool
+    {
+        foreach ($handler->sameContent($id) as $other) {
+            $known = $this->node->registry->findByLocal($type, $other);
+            if ($known !== null && !$known->isDeleted()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return list<int> */

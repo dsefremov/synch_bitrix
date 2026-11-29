@@ -26,10 +26,8 @@ final class NodeRefs implements RefResolver
         if ($record !== null) {
             return $record->guid;
         }
-        if (SyncContext::refsReadOnly()) {
-            return self::localRef($entityType, $localId); // сопоставление: без GUID, ссылка «только этого стенда»
-        }
-        if ($this->node->initial->isPending($entityType, $localId)) {
+        $readOnly = SyncContext::refsReadOnly();
+        if (!$readOnly && $this->node->initial->isPending($entityType, $localId)) {
             // кандидат нерешённой пары первичной выгрузки: GUID не выдаётся, зависящие ждут решения (ARCH 3.12.6)
             throw new PendingMatchException(sprintf('%s #%d ждёт решения по неоднозначной паре первичной выгрузки', $entityType, $localId));
         }
@@ -45,6 +43,9 @@ final class NodeRefs implements RefResolver
                     return $known->guid;
                 }
             }
+        }
+        if ($readOnly) {
+            return self::localRef($entityType, $localId); // сопоставление: без GUID, ссылка «только этого стенда»
         }
         $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
         $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $this->node->now());

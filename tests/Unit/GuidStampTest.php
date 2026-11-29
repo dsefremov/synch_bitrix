@@ -124,7 +124,7 @@ final class GuidStampTest extends TestCase
         self::assertSame(8, self::rows($n, 'b_tasksync_guid'), 'продолжение с чекпоинта — без дублей');
         self::assertSame(0, Report::get($rest, 'types', 'user', 'stamped'), 'пользователи уже проставлены');
         self::assertSame(1, Report::get($rest, 'types', 'file', 'stamped'));
-        self::assertSame(['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0], Report::get($rest, 'types', 'group'), 'группы — с чекпоинта, после ID 1');
+        self::assertSame(['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0, 'same_content' => 0], Report::get($rest, 'types', 'group'), 'группы — с чекпоинта, после ID 1');
     }
 
     public function testAnomaliesAreReported(): void
@@ -148,6 +148,28 @@ final class GuidStampTest extends TestCase
         $codes = self::codes($sync->stamp());
         self::assertContains('uf_differs', $codes, 'UF_SYNC_UID не совпадает с реестром');
         self::assertSame(0, \count(array_filter($n->tasks->rows, static fn(array $t): bool => \is_array($t['UF'] ?? null) && isset($t['UF']['UF_SYNC_UID']))), 'UF_SYNC_UID не пишется (ADR-004)');
+    }
+
+    public function testMessagesOfDeletedTasksAndFileCopiesGetNoOwnGuid(): void
+    {
+        [$n, $ids] = $this->portal();
+        SyncContext::applying(static function () use ($n, $ids): void {
+            // чат задачи остаётся после её удаления (портал), его сообщения не синхронизируются
+            $gone = $n->tasks->add(['TITLE' => 'Удалённая', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+            $n->chat->post($gone, 1, 'в чате удалённой задачи');
+            $n->tasks->delete($gone);
+            // «прикрепить с Диска» в чат: копия файла задачи — тот же GUID (NodeRefs), не своя запись
+            $n->chat->add($ids['t1'], $ids['ivan'], 'смета', '2026-11-29T10:20:00+00:00', 'marker', [500]);
+        });
+        $sync = new InitialSync($n->node, new FakeInventory($n));
+
+        $report = $sync->stamp();
+
+        self::assertSame(1, Report::get($report, 'types', 'chat_message', 'skipped'), 'сообщение удалённой задачи');
+        self::assertSame(2, Report::get($report, 'types', 'chat_message', 'stamped'));
+        self::assertSame(1, Report::get($report, 'types', 'file', 'stamped'));
+        self::assertSame(1, Report::get($report, 'types', 'file', 'same_content'), 'копия файла в чате');
+        self::assertSame([], array_values(array_filter(self::codes($report), static fn(string $c): bool => $c === 'registry_orphan')), 'без сирот в реестре');
     }
 
     public function testSecondaryStandRefusesToStampBeforeMatch(): void
