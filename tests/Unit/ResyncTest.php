@@ -201,4 +201,26 @@ final class ResyncTest extends TestCase
         self::assertNull($p->a->notes->get($back), 'удаление на B дошло до A');
         self::assertSame(0, $resync->plan()['totals']['differ']);
     }
+
+    public function testApplyBeforePeerHelloArrivedDoesNotRetriggerOnLateHello(): void
+    {
+        $p = new Pair();
+        $p->a->notes->add('общая');
+        $p->sync();
+        RestoreEpoch::reset($p->b->node, 'ручной сброс');
+        self::assertFalse(RestoreEpoch::required($p->a->node), 'hello B ещё не дошёл до A');
+        $resync = new Resync($p->a->node, $p->toB);
+        $resync->plan();
+        $resync->apply();
+        self::assertFalse(RestoreEpoch::required($p->b->node));
+        for ($i = 0; $i < 3; ++$i) {
+            $p->advance(61);
+            $p->sync();
+        }
+        self::assertFalse(RestoreEpoch::required($p->a->node), 'запоздавший hello с новой эпохой B — уже учтён пересинхронизацией');
+        self::assertFalse(RestoreEpoch::required($p->b->node));
+        $p->b->notes->add('после');
+        $p->sync();
+        self::assertCount(2, $p->a->notes->all());
+    }
 }

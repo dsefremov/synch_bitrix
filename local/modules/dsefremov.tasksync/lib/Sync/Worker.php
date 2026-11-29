@@ -191,6 +191,7 @@ final class Worker
             return false;
         }
         $this->node->cursors->set('last_hello_sent', $now);
+        RestoreEpoch::checkLocal($this->node); // hello уходит уже с новой эпохой, если БД восстановлена
         $response = $this->client->call('hello', json_encode(Hello::build($this->node), JSON_THROW_ON_ERROR));
         $data = $response->status === 200 ? $response->json() : null;
         if ($response->status === 409) {

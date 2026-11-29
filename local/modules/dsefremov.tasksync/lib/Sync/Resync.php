@@ -52,9 +52,9 @@ final class Resync
         }
         $diff = $this->diff();
         $here = $this->node->cursors->get('out_seq');
-        $begin = $this->peer(['phase' => 'begin', 'cut' => $here]);
+        $begin = $this->peer(['phase' => 'begin', 'cut' => $here, 'restore_epoch' => RestoreEpoch::ensure($this->node)]);
         $peerSeq = \is_int($begin['out_seq'] ?? null) ? $begin['out_seq'] : throw new \RuntimeException('resync begin: пир не вернул out_seq');
-        self::cut($this->node, $peerSeq);
+        self::cut($this->node, $peerSeq, \is_int($begin['restore_epoch'] ?? null) ? $begin['restore_epoch'] : null);
 
         $catchUp = new CatchUp($this->node);
         $now = $this->node->now();
@@ -128,9 +128,9 @@ final class Resync
                 if (!\is_int($body['cut'] ?? null) || $body['cut'] < 0) {
                     throw new \InvalidArgumentException('cut: ожидается out_seq координатора');
                 }
-                self::cut($node, $body['cut']);
+                self::cut($node, $body['cut'], \is_int($body['restore_epoch'] ?? null) ? $body['restore_epoch'] : null);
 
-                return ['out_seq' => $node->cursors->get('out_seq')];
+                return ['out_seq' => $node->cursors->get('out_seq'), 'restore_epoch' => RestoreEpoch::ensure($node)];
             case 'enqueue':
                 $guids = $body['guids'] ?? null;
                 if (!\is_array($guids) || \count($guids) > self::CHUNK_GUIDS) {
@@ -159,9 +159,15 @@ final class Resync
         throw new \InvalidArgumentException('phase: status, begin, enqueue или end');
     }
 
-    /** Разрез: out_seq пира — применённый, записи inbox выше него — удалить, свой out_seq — подтверждён пиром */
-    private static function cut(Node $node, int $peerOutSeq): void
+    /**
+     * Разрез: out_seq пира — применённый, записи inbox выше него — удалить, свой out_seq — подтверждён пиром;
+     * эпоха пира — известная (запоздавший hello с ней же не запустит пересинхронизацию снова).
+     */
+    private static function cut(Node $node, int $peerOutSeq, ?int $peerEpoch): void
     {
+        if ($peerEpoch !== null) {
+            $node->cursors->set(Node::cursor('peer_restore_epoch', $node->peerNodeId), $peerEpoch);
+        }
         $node->cursors->set(Node::cursor('applied_seq', $node->peerNodeId), $peerOutSeq);
         $node->db->execute('DELETE FROM b_tasksync_inbox WHERE ORIGIN_NODE = ? AND SEQ > ?', [$node->peerNodeId, $peerOutSeq]);
         $node->cursors->set(Node::cursor('peer_acked_seq', $node->peerNodeId), $node->cursors->get('out_seq'));
