@@ -9,6 +9,8 @@
 ```
 local/modules/dsefremov.tasksync/   модуль: include.php, install/ (установщик, version.php, SQL), lib/, lang/, options.php
 tests/Unit/                         unit-тесты без живого Битрикс
+docs/decisions.md                   архитектурные решения (ADR) по итогам прототипов
+prototypes/                         прототипы этапа 1 на стендах (#5–#12), итоги — prototypes/README.md
 stands/                             два стенда env-docker для разработки и тестов — см. stands/README.md
 .settings_extra.php.example         пример секретов модуля (настоящий /bitrix/.settings_extra.php — не в git)
 .github/workflows/ci.yml            CI: только pull_request в develop/main

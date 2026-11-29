@@ -6,7 +6,7 @@ namespace Dsefremov\Tasksync\Guid;
 
 /**
  * UUID v4 (RFC 9562) для GUID синхронизируемых элементов (ARCH.md 3.12.3).
- * В БД хранится как BINARY(16), в конверте и UF_SYNC_UID — строкой в нижнем регистре.
+ * В реестре (b_tasksync_guid) хранится как BINARY(16), в конверте — строкой в нижнем регистре (docs/decisions.md, ADR-004).
  */
 final class Uuid
 {
