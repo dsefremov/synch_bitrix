@@ -45,7 +45,7 @@ git checkout -q -- docker-compose.yml confs/nginx
 # nginx должен ходить только в свой php — по уникальному имени контейнера
 grep -rl 'fastcgi_pass php:9000' confs/nginx | xargs sed -i "s/fastcgi_pass php:9000/fastcgi_pass ${NAME}_php:9000/"
 python3 "$REPO_DIR/stands/patch_compose.py" docker-compose.yml "$NAME" "$HTTP_PORT" "$HTTPS_PORT" "$SUBNET" \
-    "$REPO_DIR/local/modules/dsefremov.tasksync"
+    "$REPO_DIR/local/modules/dsefremov.tasksync" "$REPO_DIR/prototypes"
 
 $DOCKER network inspect b24sync >/dev/null 2>&1 || \
     $DOCKER network create -o com.docker.network.bridge.name=br-b24sync b24sync >/dev/null

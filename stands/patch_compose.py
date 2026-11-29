@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Патчит docker-compose.yml официального bitrix-tools/env-docker под один из двух стендов.
 
-Использование: patch_compose.py <compose.yml> <name> <http_port> <https_port> <subnet> <module_src>
+Использование: patch_compose.py <compose.yml> <name> <http_port> <https_port> <subnet> <module_src> [<prototypes_src>]
 
 Что меняется (ARCH.md, раздел 6):
 - container_name dev_* -> <name>_* (две копии на одной машине);
@@ -18,6 +18,7 @@ import sys
 import yaml
 
 path, name, http_port, https_port, subnet, module_src = sys.argv[1:7]
+prototypes_src = sys.argv[7] if len(sys.argv) > 7 else ''
 with open(path, encoding='utf-8') as f:
     doc = yaml.safe_load(f)
 
@@ -45,6 +46,8 @@ for svc_name in ('php', 'cron'):
     svc['volumes'] = [v.replace('./confs/php82/', './confs/php84/') for v in svc['volumes']]
     svc['volumes'].append(module_mount)
     svc['volumes'].append('./php-local.ini:/usr/local/etc/php/conf.d/zz-local.ini:ro')
+    if prototypes_src:  # сценарии прототипов этапа 1 (prototypes/), только чтение
+        svc['volumes'].append(prototypes_src + ':/opt/prototypes:ro')
     svc['networks']['b24sync'] = {}
 services['cron']['volumes'].append('ssl_data:/ssl/')
 
