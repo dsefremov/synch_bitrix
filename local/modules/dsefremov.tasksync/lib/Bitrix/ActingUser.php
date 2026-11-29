@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Bitrix;
 
 use Bitrix\Main\Config\Option;
+use Dsefremov\Tasksync\Module;
 
 /**
  * От чьего имени применяются входящие изменения (ADR-018). Автор изменения известен по GUID — от его

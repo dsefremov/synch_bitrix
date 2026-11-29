@@ -141,8 +141,10 @@ switch ($action) {
     case 'task_restore':
         $id = (int) ($s->node->registry->findByGuid((string) $args['guid'])?->localId ?? exit("guid не найден\n"));
         $bin = \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['filter' => ['=ENTITY_ID' => $id, '=ENTITY_TYPE' => 'tasks_task'], 'order' => ['ID' => 'DESC']])->fetch();
-        $r = \Bitrix\Recyclebin\Recyclebin::restore((int) $bin['ID'], ['skipAdminRightsCheck' => true]);
-        $out['restored'] = is_object($r) ? $r->isSuccess() : (bool) $r;
+        $run(static function () use ($bin, &$out): void {
+            $r = \Bitrix\Recyclebin\Recyclebin::restore((int) $bin['ID'], ['skipAdminRightsCheck' => true]);
+            $out['restored'] = is_object($r) ? $r->isSuccess() : (bool) $r;
+        });
         break;
     case 'limit': // защитный лимит автосоздания пользователей (#20): {"value":N}
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'autocreate_user_limit', (string) (int) $args['value']);

@@ -200,7 +200,9 @@ final class Receiver
             }
         }
         if ($missing !== []) {
-            return ['status' => $unavailable ? SqlInbox::WAITING_DEP : SqlInbox::PARKED, 'waiting_for' => $missing];
+            return $unavailable
+                ? ['status' => SqlInbox::WAITING_DEP, 'waiting_for' => $missing, 'error' => 'зависимость ' . implode(', ', $missing) . ' здесь сейчас не создать']
+                : ['status' => SqlInbox::PARKED, 'waiting_for' => $missing];
         }
         // автор изменения (ADR-018): известен по GUID — применяем от его имени, иначе — от технического пользователя
         $actor = null;
