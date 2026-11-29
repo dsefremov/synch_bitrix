@@ -1,0 +1,43 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Dsefremov\Tasksync\Sync;
+
+use Dsefremov\Tasksync\Entity\RefResolver;
+use Dsefremov\Tasksync\Envelope\Envelope;
+
+/**
+ * Ссылки по GUID через реестр узла. Неизвестная модулю сущность (пользователь, группа, родительская
+ * задача) получает GUID и ставится в outbox сразу — раньше ссылающейся записи, поэтому её seq меньше
+ * и получатель применяет её первой (иначе конверт задачи ждёт в parked).
+ */
+final class NodeRefs implements RefResolver
+{
+    public function __construct(private readonly Node $node) {}
+
+    public function guidOf(string $entityType, int $localId): ?string
+    {
+        if ($localId <= 0 || !$this->node->handlers->has($entityType)) {
+            return null;
+        }
+        $record = $this->node->registry->findByLocal($entityType, $localId);
+        if ($record !== null) {
+            return $record->guid;
+        }
+        if ($this->node->handlers->get($entityType)->snapshot($localId) === null) {
+            return null; // системный пользователь и т. п. — не синхронизируется
+        }
+        $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
+        $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $this->node->now());
+
+        return $record->guid;
+    }
+
+    public function localIdOf(string $guid): ?int
+    {
+        $record = $this->node->registry->findByGuid($guid);
+
+        return $record === null || $record->isDeleted() ? null : $record->localId;
+    }
+}

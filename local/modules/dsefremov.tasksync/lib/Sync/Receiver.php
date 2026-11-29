@@ -10,6 +10,8 @@ use Dsefremov\Tasksync\Conflict\FieldVersion;
 use Dsefremov\Tasksync\Conflict\Resolution;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
 use Dsefremov\Tasksync\Entity\EntityHandler;
+use Dsefremov\Tasksync\Entity\MatchingHandler;
+use Dsefremov\Tasksync\Entity\PermanentApplyException;
 use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
@@ -28,6 +30,7 @@ use Dsefremov\Tasksync\State\SyncState;
  */
 final class Receiver
 {
+    public const SIGNAL_GUID_COLLISION = 'guid_collision';
     /** Ошибка, которую стоит повторить (не пишется в inbox, отправитель повторит доставку) */
     public const RETRY = 'retry';
     /** «поле» журнала конфликтов для отклонённого восстановления */
@@ -125,8 +128,11 @@ final class Receiver
 
                 return $outcome;
             });
-        } catch (EnvelopeException|UnknownEntityTypeException|RegistryConflictException|FutureEventException $ex) {
+        } catch (EnvelopeException|UnknownEntityTypeException|RegistryConflictException|FutureEventException|PermanentApplyException $ex) {
             $outcome = ['status' => SqlInbox::FAILED, 'error' => $ex->getMessage()];
+            if ($ex instanceof PermanentApplyException) {
+                $this->node->signal($ex->signalCode, $ex->getMessage());
+            }
             $this->node->db->transaction(function () use ($e, $outcome, $now): void {
                 $this->node->inbox->record($e, SqlInbox::FAILED, ['error' => $outcome['error']], [], $now);
                 $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
@@ -272,6 +278,32 @@ final class Receiver
         return ['status' => $conflicts > 0 ? SqlInbox::CONFLICT : SqlInbox::APPLIED, 'action' => 'deleted', 'conflicts' => $conflicts];
     }
 
+    /**
+     * Сопоставление до автосоздания (#20): найденная по правилам сущность получает GUID пира. Если она уже
+     * связана с другим GUID — ручное разрешение (алиасы GUID в v1 отложены), конверт failed, сигнал.
+     *
+     * @param array<string, mixed> $incoming
+     */
+    private function matchExisting(Envelope $e, MatchingHandler $handler, array $incoming): ?GuidRecord
+    {
+        $localId = $handler->match($incoming);
+        if ($localId === null) {
+            return null;
+        }
+        $bound = $this->node->registry->findByLocal($e->entityType, $localId);
+        if ($bound !== null && $bound->guid !== $e->guid) {
+            throw new PermanentApplyException(self::SIGNAL_GUID_COLLISION, sprintf(
+                '%s #%d найден по правилам сопоставления для GUID %s, но уже связан с GUID %s — нужно ручное разрешение',
+                $e->entityType,
+                $localId,
+                $e->guid,
+                $bound->guid,
+            ));
+        }
+
+        return $bound ?? $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+    }
+
     /** @return array<string, mixed> */
     private function applyUpsert(Envelope $e, EntityHandler $handler): array
     {
@@ -289,6 +321,11 @@ final class Receiver
             // метки идут за полями при переименовании; вычисляемые поля получают метку операции
             $hlcs = $handler->upgrade($e->entitySchemaVersion, $hlcs);
         }
+        $matched = false;
+        if ($record === null && $handler instanceof MatchingHandler) {
+            $record = $this->matchExisting($e, $handler, $incoming);
+            $matched = $record !== null; // найденная по правилам: локальных версий полей ещё нет — не правка этого стенда
+        }
         if ($record !== null && $record->isDeleted()) {
             // правка против удаления: удаление побеждает, правка — в журнал
             $deletedAt = $record->hlcDeleted ?? new Hlc(0, 0, $this->node->nodeId);
@@ -299,7 +336,7 @@ final class Receiver
             return ['status' => SqlInbox::CONFLICT, 'action' => 'ignored_deleted', 'conflicts' => \count($e->fields)];
         }
         $local = $record?->localId !== null ? $handler->snapshot($record->localId) : null;
-        if ($record !== null && $local !== null) {
+        if ($record !== null && $local !== null && !$matched) {
             // неотправленные локальные правки должны иметь метку до сравнения
             ChangeRecorder::stampChangedFields($this->node, $record->guid, $local, $handler->setFields());
         }

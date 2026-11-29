@@ -5,11 +5,16 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Tests\Support;
 
 use Dsefremov\Tasksync\Db\PdoDb;
+use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
 use Dsefremov\Tasksync\Entity\Stub\NoteStore;
+use Dsefremov\Tasksync\Entity\Task\TaskHandler;
+use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
+use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Sync\Receiver;
 
 /** Стенд в памяти: своя БД SQLite, заметки-заглушки, обработчик событий «как в портале» */
@@ -20,10 +25,14 @@ final class TestNode
     public readonly Node $node;
     public readonly ChangeRecorder $recorder;
     public readonly Receiver $receiver;
+    public readonly FakeUsers $users;
+    public readonly FakeGroups $groups;
+    public readonly FakeTasks $tasks;
+    public readonly AutocreateLimit $userLimit;
     /** @var list<string> итоги ChangeRecorder на каждое событие */
     public array $events = [];
 
-    public function __construct(string $nodeId, string $peerId, public readonly FakeTime $time, string $primary = 'b24a')
+    public function __construct(string $nodeId, string $peerId, public readonly FakeTime $time, string $primary = 'b24a', int $userLimit = AutocreateLimit::DEFAULT_LIMIT)
     {
         $this->db = SqliteSchema::create();
         $this->notes = new NoteStore($this->db);
@@ -33,6 +42,23 @@ final class TestNode
         $this->node = new Node($this->db, $nodeId, $peerId, $primary, $handlers, $time);
         $this->recorder = new ChangeRecorder($this->node);
         $this->receiver = new Receiver($this->node);
+        // задачи, пользователи и группы (#20–#22): обработчики регистрируются после узла — им нужен реестр
+        $this->users = new FakeUsers();
+        $this->users->add('admin', 'admin@' . $nodeId . '.test');
+        $this->groups = new FakeGroups();
+        $this->tasks = new FakeTasks();
+        $refs = new NodeRefs($this->node);
+        $this->userLimit = new AutocreateLimit($this->node->cursors, 'user', $userLimit);
+        $handlers->register(new UserHandler($this->users, $this->userLimit));
+        $handlers->register(new GroupHandler($this->groups, $refs));
+        $handlers->register(new TaskHandler($this->tasks, $refs));
+        $this->tasks->listen(function (string $op, int $id): void {
+            $this->events[] = $this->recorder->onLocalChange(TaskHandler::TYPE, $id, match ($op) {
+                'delete' => 'delete',
+                'restore' => 'restore',
+                default => 'upsert',
+            });
+        });
         $this->notes->listen(function (string $op, int $id): void {
             $this->events[] = $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',
@@ -42,9 +68,9 @@ final class TestNode
         });
     }
 
-    public function guidOf(int $localId): string
+    public function guidOf(int $localId, string $type = NoteHandler::TYPE): string
     {
-        $record = $this->node->registry->findByLocal(NoteHandler::TYPE, $localId);
+        $record = $this->node->registry->findByLocal($type, $localId);
         if ($record === null) {
             throw new \RuntimeException('нет в реестре');
         }
