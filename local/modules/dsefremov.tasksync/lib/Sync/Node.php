@@ -42,6 +42,8 @@ final class Node
     public readonly \Dsefremov\Tasksync\Initial\SqlInitialStore $initial;
     /** срок хранения и лимит outbox (#28); портал задаёт из опций модуля */
     public \Dsefremov\Tasksync\Queue\OutboxLimits $limits;
+    /** метка эпохи вне БД (#29): портал — файл в upload; null — только обнаружение пиром */
+    public ?EpochMarker $epochMarker = null;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */

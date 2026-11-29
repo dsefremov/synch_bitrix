@@ -114,7 +114,8 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
     });
 };
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
-$forget = static function (\Dsefremov\Tasksync\Db\Db $db): void {
+$forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
+    $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
     foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
@@ -323,10 +324,10 @@ switch ($action) {
             $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
         }
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
-        $forget($s->db);
+        $forget($s->db, $s->node->epochMarker);
         break;
     case 'forget': // «модуль только что поставлен на портал с данными»: таблицы модуля пусты, данные портала — на месте
-        $forget($s->db);
+        $forget($s->db, $s->node->epochMarker);
         break;
 }
 $db = $s->db;

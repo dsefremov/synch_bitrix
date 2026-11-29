@@ -69,6 +69,21 @@ final class Api extends Controller
         return $this->dispatch('request');
     }
 
+    public function bucketsAction(): HttpResponse
+    {
+        return $this->dispatch('buckets');
+    }
+
+    public function itemsAction(): HttpResponse
+    {
+        return $this->dispatch('items');
+    }
+
+    public function resyncAction(): HttpResponse
+    {
+        return $this->dispatch('resync');
+    }
+
     /** Общая для всех действий процедура: проверка подписи и работа — внутри Endpoint::handle */
     private function dispatch(string $action): HttpResponse
     {

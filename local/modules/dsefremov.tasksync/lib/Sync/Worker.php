@@ -60,6 +60,7 @@ final class Worker
         $now = $this->node->now();
         $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false];
         Heartbeat::beat($this->node);
+        RestoreEpoch::checkLocal($this->node); // БД восстановлена из бэкапа — новая эпоха (#29)
         if ($this->node->cursors->get('paused_until') > $now || \Dsefremov\Tasksync\Initial\InitialSync::held($this->node)) {
             // пауза после отказа подписи или на время первичной выгрузки (cli/initial.php hold)
             $stats['paused'] = true;
@@ -75,6 +76,13 @@ final class Worker
             }
         } else {
             $this->helloIfDue(); // раз в минуту: водяные знаки и deps_epoch пира (ADR-019)
+        }
+        if (RestoreEpoch::required($this->node)) {
+            // пара ждёт полной пересинхронизации (#29): живой поток стоит, hello идёт
+            $stats['paused'] = true;
+            $this->log[] = 'resync_required: отправка остановлена до полной пересинхронизации (cli/resync.php на стенде 1)';
+
+            return $stats;
         }
         $this->node->outbox->releaseStuck($now - self::STUCK_SECONDS, $now);
         // срок хранения и лимит outbox: сверх — уровень 1 (#28); пир на связи — дозагрузка по «грязным» GUID

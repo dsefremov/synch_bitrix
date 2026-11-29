@@ -78,6 +78,9 @@ final class ServiceFactory
             max(10, (int) Option::get(Module::ID, 'outbox_max_rows', '100000')),
             max(1, (int) Option::get(Module::ID, 'outbox_max_mb', '500')) * 1024 * 1024,
         );
+        // метка эпохи вне БД (#29): БД восстановлена из бэкапа без этого файла — новая эпоха и полная пересинхронизация.
+        // Опция epoch_marker_path — файл вне каталогов, попадающих в бэкап БД (по умолчанию upload модуля)
+        $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker((string) Option::get(Module::ID, 'epoch_marker_path', rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/') . '/upload/' . Module::ID . '/epoch.json'));
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };

@@ -33,6 +33,10 @@ final class Endpoint
         'ready' => 'POST',
         // догонка (#28): получатель просит прислать текущее состояние зависимостей, которых ждёт дольше 10 минут
         'request' => 'POST',
+        // полная пересинхронизация (#29): корзины хэшей, их элементы и фазы применения (координатор — стенд 1)
+        'buckets' => 'POST',
+        'items' => 'POST',
+        'resync' => 'POST',
     ];
 
     /** @var list<string> строки для журнала портала */
@@ -82,6 +86,7 @@ final class Endpoint
                 )),
                 'ready' => $this->ready(),
                 'request' => self::out(200, DependencyRequests::accept($this->node, $body)),
+                'buckets', 'items', 'resync' => self::out(200, Resync::serve($this->node, $action, $body)),
                 default => self::out(200, Capabilities::describe($this->node->nodeId, $this->node->handlers, $this->node->primaryNode)),
             };
         } catch (EnvelopeException|\InvalidArgumentException $e) {

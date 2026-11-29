@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Install;
 
 use Dsefremov\Tasksync\Db\Db;
+use Dsefremov\Tasksync\Sync\RestoreEpoch;
 
 /**
  * Миграции схемы по версии модуля (ADR-023). Переустановка модуля не нужна и запрещена: она стирает реестр GUID.
@@ -127,6 +128,18 @@ final class Migrator
                 $n = $this->db->execute("UPDATE b_tasksync_signal SET LEVEL = 'info' WHERE CODE IN ('guid_alias', 'chat_file_copy') AND LEVEL <> 'info'");
 
                 return $n > 0 ? ['сигналы: уровень info у ' . $n . ' записей'] : [];
+            },
+            // 0.4.0 (#29): restore_epoch раньше не задавался (0) — случайное значение на установку; обнаружение отката
+            4 => function (): array {
+                $row = $this->db->fetchOne('SELECT VALUE FROM b_tasksync_cursor WHERE NAME = ?', [RestoreEpoch::CURSOR]);
+                if ($row !== null && (int) $row['VALUE'] !== 0) {
+                    return [];
+                }
+                $row === null
+                    ? $this->db->execute('INSERT INTO b_tasksync_cursor (NAME, VALUE) VALUES (?, ?)', [RestoreEpoch::CURSOR, RestoreEpoch::random()])
+                    : $this->db->execute('UPDATE b_tasksync_cursor SET VALUE = ? WHERE NAME = ?', [RestoreEpoch::random(), RestoreEpoch::CURSOR]);
+
+                return ['restore_epoch задан'];
             },
         ];
     }

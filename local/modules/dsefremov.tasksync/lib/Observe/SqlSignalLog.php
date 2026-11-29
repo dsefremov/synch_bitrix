@@ -22,6 +22,12 @@ final class SqlSignalLog
     public const OUTBOX_OVERFLOW = 'outbox_overflow';
     /** получатель запросил у пира зависимость, которой ждёт дольше 10 минут (ARCH 3.13.4) */
     public const DEPENDENCY_REQUESTED = 'dependency_requested';
+    /** пара ждёт полной пересинхронизации (#29, ARCH 3.13.7) */
+    public const RESYNC_REQUIRED = 'resync_required';
+    /** стенд сам обнаружил восстановление своей БД из бэкапа (метка вне БД) */
+    public const RESTORE_DETECTED = 'restore_detected';
+    /** полная пересинхронизация применена (отчёт) */
+    public const RESYNC_DONE = 'resync_done';
     public const GAP_RECEIVED = 'gap_received';
     public const PRIMARY_MISMATCH = 'primary_node_mismatch';
     public const WAITING_DEP = 'waiting_dep';
