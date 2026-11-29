@@ -261,3 +261,14 @@ CREATE TABLE IF NOT EXISTS b_tasksync_run (
     PRIMARY KEY (ID),
     KEY ix_tasksync_run_kind (KIND, ID)
 );
+
+-- Набор напоминаний пользователя в задаче (ADR-034): у ядра нет ID набора — локальный ID сущности reminder;
+-- HASH — отпечаток последнего виденного набора (правка и удаление напоминаний событий не дают, ReminderWatch)
+CREATE TABLE IF NOT EXISTS b_tasksync_reminder_set (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    TASK_ID INT UNSIGNED NOT NULL,
+    USER_ID INT UNSIGNED NOT NULL,
+    HASH CHAR(40) NULL,
+    PRIMARY KEY (ID),
+    UNIQUE KEY ux_tasksync_reminder_set (TASK_ID, USER_ID)
+);

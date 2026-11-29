@@ -28,6 +28,10 @@
 //   group_update {"name":..,"fields":{"VISIBLE":bool,"OPENED":bool,"DESCRIPTION":..}} — как настройки группы (OnSocNetGroupUpdate)
 //   group_member {"name":..,"login":..,"role":"E"|"K"|null} — добавить, сменить роль, исключить (OnSocNetUserToGroup*)
 //   access {"guid":..,"login":..} — видит ли пользователь задачу: право чтения (TaskAccessController) и список CTasks от его имени
+//   rem_add {"guid":..,"login":..,"item":{remindBy,remindVia,recipient,nextRemindTs|"in":секунд,before,rrule}} — напоминание
+//          пользователя, как карточка задачи (AddReminderCommand, событие OnTaskReminderAdd)
+//   rem_update {"guid":..,"login":..,"index":N,"item":{..}} / rem_delete {"guid":..,"login":..,"index":N} — как карточка
+//          (UpdateReminderCommand / DeleteReminderCommand: событий нет, ADR-034); index — по порядку ID
 //   user_add: пароль из STUB_SECRET (окружение, см. tasks.sh), иначе случайный
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
@@ -136,7 +140,7 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
 $forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
     $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
-    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run', 'reminder_set'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
@@ -188,6 +192,29 @@ switch ($action) {
         $role = $args['role'] ?? null;
         $run(static function () use ($groupMember, $gid, $uid, $role): void {
             $groupMember($gid, $uid, $role === null ? null : (string) $role);
+        });
+        break;
+    case 'rem_add':
+    case 'rem_update':
+    case 'rem_delete':
+        $id = $taskByGuid($args);
+        $uid = $userId((string) $args['login']);
+        $item = (array) ($args['item'] ?? []);
+        if (isset($item['in'])) {
+            $item['nextRemindTs'] = time() + (int) $item['in'];
+            unset($item['in']);
+        }
+        $existing = iterator_to_array(\Bitrix\Tasks\V2\Internal\DI\Container::getInstance()->get(\Bitrix\Tasks\V2\Internal\Repository\ReminderReadRepositoryInterface::class)->getByTaskId($id, $uid), false);
+        usort($existing, static fn($a, $b): int => $a->id <=> $b->id);
+        $run(static function () use ($action, $id, $uid, $item, $existing, $args, &$out): void {
+            $target = $existing[(int) ($args['index'] ?? 0)] ?? null;
+            $result = match ($action) {
+                'rem_add' => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\AddReminderCommand(\Bitrix\Tasks\V2\Internal\Entity\Task\Reminder::mapFromArray($item + ['userId' => $uid, 'taskId' => $id])))->run(),
+                'rem_update' => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\UpdateReminderCommand(\Bitrix\Tasks\V2\Internal\Entity\Task\Reminder::mapFromArray($item + ['id' => $target?->id ?? exit("нет напоминания\n"), 'userId' => $uid, 'taskId' => $id])))->run(),
+                default => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\DeleteReminderCommand($target?->id ?? exit("нет напоминания\n")))->run(),
+            };
+            $out['ok'] = $result->isSuccess();
+            $out['errors'] = $result->getErrorMessages();
         });
         break;
     case 'access':
@@ -471,9 +498,17 @@ foreach (TaskTable::getList(['select' => ['ID'], 'order' => ['ID' => 'ASC']])->f
         'MARKER' => $m['MARKER'], 'DATE' => gmdate('Y-m-d\\TH:i:s\\Z', (int) $m['TS']), 'GUID' => $guid('chat_message', (int) $m['ID']),
         'FILES' => array_map(static fn(array $p): array => $fileInfo((int) $p['PARAM_VALUE']) + ['GUID' => $guid('file', (int) $p['PARAM_VALUE'])],
             \Bitrix\Main\Application::getConnection()->query("SELECT PARAM_VALUE FROM b_im_message_param WHERE PARAM_NAME = 'FILE_ID' AND MESSAGE_ID = " . (int) $m['ID'])->fetchAll())], $messages((int) $row['ID']));
+    // напоминания пар (ADR-034): нормальная форма модуля и сырое время ядра
+    $rem = [];
+    foreach (\Bitrix\Tasks\Internals\Task\ReminderTable::getList(['select' => ['USER_ID', 'REMIND_DATE', 'TYPE'], 'filter' => ['=TASK_ID' => (int) $row['ID']], 'order' => ['ID' => 'ASC']])->fetchAll() as $r) {
+        $l = (string) $login((int) $r['USER_ID']);
+        $rem[$l] ??= ['ITEMS' => (new \Dsefremov\Tasksync\Bitrix\Tasks\ReminderGatewayBitrix())->items((int) $row['ID'], (int) $r['USER_ID']), 'AT' => []];
+        $rem[$l]['AT'][] = $r['REMIND_DATE'] instanceof \Bitrix\Main\Type\DateTime ? $r['REMIND_DATE']->getTimestamp() : null;
+    }
+    ksort($rem);
     $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'CHAT' => $chat, 'FILES' => array_map(static fn(int $id): array => $fileInfo($id) + ['GUID' => $guid('file', $id)], $t['FILES'] ?? []), 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
         'PRIORITY' => $t['PRIORITY'], 'DEADLINE' => $t['DEADLINE'], 'CREATED_BY' => $login($t['CREATED_BY']), 'RESPONSIBLE' => $login($t['RESPONSIBLE_ID']),
-        'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF']];
+        'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF'], 'REMINDERS' => $rem];
 }
 $out['bin'] = array_map(static fn(array $b): int => (int) $b['ENTITY_ID'], \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['select' => ['ENTITY_ID'], 'filter' => ['=ENTITY_TYPE' => 'tasks_task']])->fetchAll());
 // владелец записи корзины (кто удалил): 0 — «<Без имени>» (ADR-018)

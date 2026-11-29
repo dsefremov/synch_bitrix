@@ -23,9 +23,9 @@ final class Migrator
     public const CURSOR = 'schema_version';
 
     /** Номер схемы → версия модуля. 1 — этап 2 (develop ec78fc1); 2 — этап 3 (#20–#25, ревью); 3 — этап 4 (#26–#27); 4 — этап 5 (#28–#29); 5 — этап 6 (#30–#32) */
-    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0', 3 => '0.3.0', 4 => '0.4.0', 5 => '0.5.0', 6 => '0.6.0'];
+    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0', 3 => '0.3.0', 4 => '0.4.0', 5 => '0.5.0', 6 => '0.6.0', 7 => '0.7.0'];
 
-    public const SCHEMA = 6;
+    public const SCHEMA = 7;
 
     /** @var array<int, string> что меняет версия (для журнала; DDL — в install.sql) */
     public const NOTES = [
@@ -34,6 +34,7 @@ final class Migrator
         4 => 'этап 5: inbox.PARKED_SINCE/REQUESTED_AT (запрос зависимости через 10 минут), restore_epoch при установке и обновлении',
         5 => 'этап 6: b_tasksync_run (журнал сверок и пересинхронизаций), b_tasksync_file_lineage (копии файлов Диска, ADR-032), файлы админки в /bitrix/admin',
         6 => 'приёмка #33–34: подписки socialnetwork на правки и участников рабочих групп (ADR-033)',
+        7 => 'приёмка #33–34: b_tasksync_reminder_set — наборы напоминаний пользователей в задачах (ADR-034)',
     ];
 
     /** @var list<string> */

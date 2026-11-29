@@ -42,6 +42,8 @@ final class TestNode
     /** клиент к пиру для скачивания файлов (ставит Pair) */
     public ?\Dsefremov\Tasksync\Transport\PeerClient $peerClient = null;
     public readonly ChecklistReconciler $checklistReconciler;
+    public readonly FakeReminders $reminders;
+    public readonly \Dsefremov\Tasksync\Entity\Reminder\ReminderWatch $reminderWatch;
     public const TECH_USER_ID = 1;
 
     /** @var list<string> итоги ChangeRecorder на каждое событие */
@@ -76,6 +78,9 @@ final class TestNode
             fn(): PeerClient => $this->peerClient ?? throw new \RuntimeException('нет клиента пира'),
             fn(): int => intdiv($this->time->ms, 1000),
         ), $fileLimit));
+        $this->reminders = new FakeReminders();
+        $reminderSets = new \Dsefremov\Tasksync\State\SqlReminderSets($this->db);
+        $handlers->register(new \Dsefremov\Tasksync\Entity\Reminder\ReminderHandler($this->reminders, $reminderSets, $refs));
         $this->chat = new FakeChat($this->tasks, $this->files);
         $handlers->register(new ChatMessageHandler($this->chat, $this->tasks, $refs, $this->node->owners, (new \Dsefremov\Tasksync\Sync\AttachmentStates($this->node))(...), $this->node->signal(...)));
         // как im:OnAfterMessagesAdd/Update/Delete: только чат задачи, системные — мимо
@@ -86,6 +91,7 @@ final class TestNode
             }
         });
         $this->checklistReconciler = new ChecklistReconciler($this->node, $this->recorder, $this->checklists, $this->node->owners);
+        $this->reminderWatch = new \Dsefremov\Tasksync\Entity\Reminder\ReminderWatch($this->node, $this->recorder, $this->reminders, $reminderSets);
         // как на портале: событие пункта — быстрый путь, активность задачи — сверка (ловит удаления)
         $this->checklists->listen(
             function (string $op, int $id): void {
