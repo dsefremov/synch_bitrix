@@ -120,6 +120,7 @@ final class FileDownloads
                 $this->node->registry->relink($guid, $localId);
             }
         }
+        (new NodeRefs($this->node))->rememberLineage($guid, FileHandler::TYPE, $localId); // ADR-032
         $after = $handler->snapshot($localId);
         if ($after !== null) {
             $state = $this->node->state->get($guid);

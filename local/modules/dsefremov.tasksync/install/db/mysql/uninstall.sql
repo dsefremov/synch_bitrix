@@ -1,6 +1,7 @@
 DROP TABLE IF EXISTS b_tasksync_initial_run;
 DROP TABLE IF EXISTS b_tasksync_match_candidate;
 DROP TABLE IF EXISTS b_tasksync_stamp_progress;
+DROP TABLE IF EXISTS b_tasksync_file_lineage;
 DROP TABLE IF EXISTS b_tasksync_file_job;
 DROP TABLE IF EXISTS b_tasksync_set_state;
 DROP TABLE IF EXISTS b_tasksync_owner;

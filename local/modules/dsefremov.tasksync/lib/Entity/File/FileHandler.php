@@ -7,6 +7,7 @@ namespace Dsefremov\Tasksync\Entity\File;
 use Dsefremov\Tasksync\Entity\ContentAddressedHandler;
 use Dsefremov\Tasksync\Entity\DeferredContentHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
+use Dsefremov\Tasksync\Entity\LineageHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
 
@@ -18,7 +19,7 @@ use Dsefremov\Tasksync\Entity\PermanentApplyException;
  * Больше лимита (100 МБ, настраивается) — failed с понятной причиной; задача и сообщение приходят без него.
  * Удаление файла не синхронизируется: открепление — изменение вложений задачи (ARCH 3.7).
  */
-final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAddressedHandler, DeferredContentHandler
+final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAddressedHandler, DeferredContentHandler, LineageHandler
 {
     public const TYPE = 'file';
     public const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
@@ -94,6 +95,21 @@ final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAdd
         }
 
         return $out;
+    }
+
+    public function lineage(int $localId): array
+    {
+        return $localId > 0 ? $this->files->lineage($localId) : [];
+    }
+
+    public function byLineage(array $keys): array
+    {
+        return $keys === [] ? [] : $this->files->byLineage($keys);
+    }
+
+    public function exists(int $localId): bool
+    {
+        return $localId > 0 && $this->files->get($localId) !== null;
     }
 
     public function applyNew(string $guid, array $fields): int

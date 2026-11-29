@@ -11,6 +11,7 @@ use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Module;
+use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Sync\SyncContext;
 
 /**
@@ -19,7 +20,7 @@ use Dsefremov\Tasksync\Sync\SyncContext;
  * joinVersion) без onAfterAddVersion — поэтому содержимое ловит ещё ORM FileTable::OnAfterUpdate по FILE_ID
  * (проверено на стендах, ревью этапа 3, п. 13); лишние срабатывания отсекает отпечаток снимка.
  * Файлы, о которых модуль не знает, не трогаем — они попадут в синхронизацию, когда их прикрепят к задаче
- * или сообщению.
+ * или сообщению; копия известного файла (ADR-032) правится как он сам.
  */
 final class DiskEvents
 {
@@ -113,9 +114,21 @@ final class DiskEvents
         }
         try {
             $f = ServiceFactory::get();
-            if ($f->node->handlers->has(FileHandler::TYPE) && $f->node->registry->findByLocal(FileHandler::TYPE, $fileId) !== null) {
-                $f->recorder->onLocalChange(FileHandler::TYPE, $fileId, Envelope::OP_UPSERT);
+            if (!$f->node->handlers->has(FileHandler::TYPE)) {
+                return;
             }
+            if ($f->node->registry->findByLocal(FileHandler::TYPE, $fileId) === null) {
+                // ADR-032: правят копию, которую Диск сделал при прикреплении, — у неё GUID исходника; правка
+                // переносит GUID на копию (последняя правка — содержимое файла у пира)
+                $guid = (new NodeRefs($f->node))->copyOf(FileHandler::TYPE, $fileId);
+                if ($guid === null) {
+                    return;
+                }
+                if ($f->node->registry->findByLocal(FileHandler::TYPE, $fileId) === null) { // copyOf мог уже перенести GUID
+                    $f->node->registry->relink($guid, $fileId);
+                }
+            }
+            $f->recorder->onLocalChange(FileHandler::TYPE, $fileId, Envelope::OP_UPSERT);
         } catch (\Throwable $e) {
             AddMessage2Log(sprintf('[tasksync] файл %d: %s', $fileId, $e->getMessage()), Module::ID);
         }

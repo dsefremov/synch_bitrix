@@ -101,6 +101,51 @@ final class FileGatewayBitrix implements FileGateway
         }
     }
 
+    /**
+     * ADR-032: копия Диска (File::copyTo → CFile::CloneFile) — новый b_file с записью в b_file_duplicate
+     * (DUPLICATE_ID → ORIGINAL_ID, корень цепочки: AddDuplicate сворачивает копию копии). Ключ линии версии —
+     * ORIGINAL_ID, у исходника — его собственный FILE_ID. Берутся все версии (b_disk_version): копия, снятая до
+     * новой версии исходника, остаётся в его линии. На ядре без b_file_duplicate — пусто (работает sha256).
+     */
+    public function lineage(int $fileId): array
+    {
+        if ($fileId <= 0) {
+            return [];
+        }
+        try {
+            $rows = Application::getConnection()->query(
+                'SELECT DISTINCT COALESCE(d.ORIGINAL_ID, f.FILE_ID) AS K FROM ('
+                . 'SELECT FILE_ID FROM b_disk_object WHERE ID = ' . $fileId . ' AND TYPE = ' . ObjectTable::TYPE_FILE
+                . ' UNION SELECT FILE_ID FROM b_disk_version WHERE OBJECT_ID = ' . $fileId
+                . ') f LEFT JOIN b_file_duplicate d ON d.DUPLICATE_ID = f.FILE_ID WHERE f.FILE_ID > 0 ORDER BY K',
+            )->fetchAll();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_values(array_map(static fn(array $r): int => (int) $r['K'], $rows));
+    }
+
+    public function byLineage(array $keys): array
+    {
+        $keys = array_values(array_filter(array_map(intval(...), $keys), static fn(int $k): bool => $k > 0));
+        if ($keys === []) {
+            return [];
+        }
+        $in = implode(',', $keys);
+        try {
+            $rows = Application::getConnection()->query(
+                'SELECT o.ID FROM b_disk_object o LEFT JOIN b_file_duplicate d ON d.DUPLICATE_ID = o.FILE_ID'
+                . ' WHERE o.TYPE = ' . ObjectTable::TYPE_FILE . ' AND o.DELETED_TYPE = 0'
+                . ' AND (o.FILE_ID IN (' . $in . ') OR d.ORIGINAL_ID IN (' . $in . ')) ORDER BY o.ID LIMIT 50',
+            )->fetchAll();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_values(array_map(static fn(array $r): int => (int) $r['ID'], $rows));
+    }
+
     private function folder(bool $create): ?Folder
     {
         $storage = Driver::getInstance()->getStorageByCommonId(self::COMMON_STORAGE);

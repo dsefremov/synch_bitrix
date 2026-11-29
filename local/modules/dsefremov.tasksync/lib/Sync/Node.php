@@ -39,6 +39,8 @@ final class Node
     public readonly SqlDirtyList $dirty;
     public readonly SqlFileJobs $fileJobs;
     public readonly SqlOwnerStore $owners;
+    /** происхождение файлов Диска (ADR-032): копия при прикреплении получает GUID исходника */
+    public readonly \Dsefremov\Tasksync\State\SqlFileLineage $fileLineage;
     public readonly \Dsefremov\Tasksync\Initial\SqlInitialStore $initial;
     /** срок хранения и лимит outbox (#28); портал задаёт из опций модуля */
     public \Dsefremov\Tasksync\Queue\OutboxLimits $limits;
@@ -70,6 +72,7 @@ final class Node
         $this->state = new SqlStateStore($db);
         $this->sets = new SqlSetStore($db);
         $this->owners = new SqlOwnerStore($db);
+        $this->fileLineage = new \Dsefremov\Tasksync\State\SqlFileLineage($db);
         $this->initial = new \Dsefremov\Tasksync\Initial\SqlInitialStore($db);
         $this->cursors = new SqlCursorStore($db);
         $this->outbox = new SqlOutbox($db);

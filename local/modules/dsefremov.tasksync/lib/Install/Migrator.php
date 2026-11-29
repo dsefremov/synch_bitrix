@@ -32,7 +32,7 @@ final class Migrator
         2 => 'этап 3: outbox.ACTOR_ID/WAITING_SINCE, signal.LEVEL, b_tasksync_set_state, b_tasksync_owner, b_tasksync_file_job; подписки tasks/im/disk/main, в т. ч. Disk File::OnAfterUpdate',
         3 => 'этап 4: b_tasksync_stamp_progress, b_tasksync_match_candidate, b_tasksync_initial_run (первичная выгрузка)',
         4 => 'этап 5: inbox.PARKED_SINCE/REQUESTED_AT (запрос зависимости через 10 минут), restore_epoch при установке и обновлении',
-        5 => 'этап 6: b_tasksync_run (журнал сверок и пересинхронизаций), файлы админки в /bitrix/admin',
+        5 => 'этап 6: b_tasksync_run (журнал сверок и пересинхронизаций), b_tasksync_file_lineage (копии файлов Диска, ADR-032), файлы админки в /bitrix/admin',
     ];
 
     /** @var list<string> */
