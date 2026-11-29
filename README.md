@@ -47,13 +47,14 @@ stands/                             два стенда env-docker для раз
   Путь — `<DOCUMENT_ROOT>/local/modules/…`, на стендах задачу ставит `stands/cron.sh`. Параллельные запуски
   исключает `GET_LOCK('tasksync_worker')`: второй экземпляр сразу выходит с кодом 2. Установщик ставит ещё
   агент модуля — запасной путь с тем же замком; он работает, только если cron-воркер молчит дольше 2 минут.
-- Агенты портала на cron (нужны только запасному агенту и самому порталу), штатный рецепт:
-  1. в `/bitrix/php_interface/dbconn.php`: `define('BX_CRONTAB_SUPPORT', true);`
-  2. опции `main`: `agents_use_crontab = N`, `check_agents = N` — агенты больше не запускаются на хитах;
-  3. crontab: `* * * * * php -f <DOCUMENT_ROOT>/bitrix/modules/main/tools/cron_events.php`.
+- Агенты портала на cron (модулю нужны только для запасного агента), штатный рецепт «все агенты на cron»:
+  1. опции `main`: `agents_use_crontab = N`, `check_agents = N` — агенты больше не запускаются на хитах;
+  2. в `/bitrix/php_interface/dbconn.php`: `if (!(defined("CHK_EVENT") && CHK_EVENT === true)) define("BX_CRONTAB_SUPPORT", true);`;
+  3. `/bitrix/php_interface/cron_events.php`: `define('CHK_EVENT', true)`, `prolog_before.php`, `CAgent::CheckAgents()`,
+     затем `BX_CRONTAB_SUPPORT`/`BX_CRONTAB` и почтовые события; crontab: `* * * * * php -f <DOCUMENT_ROOT>/bitrix/php_interface/cron_events.php`.
 
-  На стендах (main 26.150) агенты из `cron_events.php` при таком режиме не выполнялись (причина не
-  выяснялась, ADR-014), поэтому модуль от агентов не зависит.
+  `bitrix/modules/main/tools/cron_events.php` агенты не выполняет: на main 26.x `CAgent::CheckAgents` — фоновое
+  задание, оно ставится только при `check_agents = Y` (на стендах так — `stands/configure.php`, `stands/cron.sh`).
 - Пульс воркера: каждый прогон отмечает время; нет пульса дольше 5 минут — сигнал `worker_heartbeat_missing`
   в `b_tasksync_signal` и журнал портала (проверяется на каждый подписанный запрос пира и агентом).
   Все сигналы (часы, пульс, gap, dead, `primary_node`) до админки этапа 7 — в `b_tasksync_signal`.

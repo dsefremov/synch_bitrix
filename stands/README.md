@@ -56,7 +56,18 @@ nginx ходит в свой php по имени контейнера (`<сте�
 обновления не ставились. Перед обновлением — бэкап БД и тома www обоих стендов (вне репозитория). Сервер обновлений
 дважды обрывал проход (timeout, 404 на одном пакете) — повтор продолжает с места остановки.
 
-Автообновления выключены (`update_autocheck` пусто), агенты выполняются из контейнера cron (`BX_CRONTAB_SUPPORT`).
+Автообновления выключены (`update_autocheck` пусто). Агенты портала выполняются только из контейнера cron
+(`stands/configure.sh` + `stands/cron.sh`, штатный рецепт «все агенты на cron»):
+- опции `main`: `check_agents = N`, `agents_use_crontab = N` — на хитах агенты не выполняются;
+- `dbconn.php`: `if (!(defined("CHK_EVENT") && CHK_EVENT === true)) define("BX_CRONTAB_SUPPORT", true);`;
+- `/bitrix/php_interface/cron_events.php` (`CHK_EVENT`, `CAgent::CheckAgents()`, затем почтовые события) раз в
+  минуту — `/etc/periodic/1min/bitrix-agents` в контейнере cron, вывод в `/tmp/bitrix-agents.log`.
+
+Штатный `bitrix/modules/main/tools/cron_events.php` из env-docker агенты не выполняет: на main 26.x
+`CAgent::CheckAgents` — фоновое задание `Application`, оно ставится только при `check_agents = Y`. До 29.11.2026
+агенты на стендах так и не выполнялись (последний LAST_EXEC — 29.11 04:00 МСК). Модуль от агентов не зависит:
+воркер, ревизии чек-листов (`ChecklistRevisionWatch`, ADR-031) и сверка идут из `cli/worker.php` и
+`cli/reconcile.php`; агент модуля — запасной путь, когда cron-воркер молчит дольше 2 минут.
 
 ## Пробные лицензии
 
@@ -89,7 +100,7 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 | Скрипт | Что делает |
 |---|---|
 | `stands/pair.sh b24a b24b [key_id]` | общий ключ HMAC (вне репозитория, `$STANDS_DIR/pair/<id>.secret`, 0600) и `/bitrix/.settings_extra.php` обоих стендов: узел, пир, `https://<пир>.test`, ключи, IP php/cron пира в сети `b24sync`. Ротация: `SIGN_KEY=k1 pair.sh a b k2` → `pair.sh a b k2` → `PAIR_DROP=k1 pair.sh a b k2` |
-| `stands/cron.sh b24a b24b` | воркер раз в минуту из cron-контейнера (агенты из `cron_events.php` на main 26.150 не выполняются; запись живёт в контейнере) |
+| `stands/cron.sh b24a b24b` | воркер, ночная сверка и агенты портала (`php_interface/cron_events.php`, его пишет `configure.sh`) раз в минуту из cron-контейнера; записи живут в контейнере |
 | `stands/worker.sh <стенд> [--hello]` | один прогон воркера вручную |
 | `stands/stub.sh <стенд> add/update/delete/restore/echo/state/caps/replay/reset/dead/heartbeat_age` | заметки-заглушки `stub_note` и состояние реестра, очередей, курсоров, журнала конфликтов, списка «грязных» GUID и сигналов (JSON); `dead` и `heartbeat_age` — имитации только для стендов |
 | `stands/e2e-stub.sh` | сквозной сценарий: доставка в обе стороны, эхо, сжатие, конфликт, недоступность пира, повторная доставка, удаление против правки, hello, ротация ключа, restore (ADR-011), dead → gap (ADR-012), несовпадение `primary_node` (ADR-013), пульс (ADR-014) |

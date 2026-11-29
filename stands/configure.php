@@ -15,12 +15,35 @@ Option::set('main', 'server_name', $name . '.test');
 // автообновления выключены на время разработки (ARCH.md 6)
 Option::set('main', 'update_autocheck', '');
 Option::set('main', 'update_devsrv', 'N');
-// агенты — только из cron-контейнера (env-docker: cron_events.php раз в минуту)
+// агенты — только из cron (штатный рецепт «все агенты на cron»): на хитах не выполняются (check_agents=N);
+// их выполняет php_interface/cron_events.php из cron-контейнера (stands/cron.sh). Штатный
+// modules/main/tools/cron_events.php агенты не запускает: на main 26.x CheckAgents — фоновое задание
+// Application, которое ставится только при check_agents=Y.
 Option::set('main', 'agents_use_crontab', 'N');
 Option::set('main', 'check_agents', 'N');
 $dbconn = $_SERVER['DOCUMENT_ROOT'] . '/bitrix/php_interface/dbconn.php';
 $src = file_get_contents($dbconn);
-if (!str_contains($src, 'BX_CRONTAB_SUPPORT')) {
-    file_put_contents($dbconn, rtrim($src) . "\ndefine(\"BX_CRONTAB_SUPPORT\", true);\n");
+$cond = 'if (!(defined("CHK_EVENT") && CHK_EVENT === true)) define("BX_CRONTAB_SUPPORT", true);';
+if (!str_contains($src, $cond)) {
+    // скрипт cron (CHK_EVENT) выполняет все агенты, и периодические, и непериодические
+    $src = str_replace('define("BX_CRONTAB_SUPPORT", true);', '', $src);
+    file_put_contents($dbconn, rtrim($src) . "\n" . $cond . "\n");
 }
+file_put_contents($_SERVER['DOCUMENT_ROOT'] . '/bitrix/php_interface/cron_events.php', <<<'PHP'
+    <?php
+    // стенд: агенты и почтовые события из cron (stands/configure.php, stands/cron.sh)
+    $_SERVER['DOCUMENT_ROOT'] = realpath(__DIR__ . '/../..');
+    $DOCUMENT_ROOT = $_SERVER['DOCUMENT_ROOT'];
+    define('NO_KEEP_STATISTIC', true);
+    define('NOT_CHECK_PERMISSIONS', true);
+    define('CHK_EVENT', true);
+    require $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/main/include/prolog_before.php';
+    @set_time_limit(0);
+    @ignore_user_abort(true);
+    CAgent::CheckAgents();
+    define('BX_CRONTAB_SUPPORT', true);
+    define('BX_CRONTAB', true);
+    \Bitrix\Main\Mail\EventManager::checkEvents();
+
+    PHP);
 echo "$name: server_name={$name}.test, update_autocheck=off, agents on cron\n";
