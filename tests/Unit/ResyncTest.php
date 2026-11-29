@@ -100,7 +100,8 @@ final class ResyncTest extends TestCase
             (new Resync($p->b->node, $p->toA))->plan();
             self::fail('на стенде 2 пересинхронизация не запускается');
         } catch (\RuntimeException $e) {
-            self::assertStringContainsString('стенд 1', $e->getMessage());
+            self::assertStringContainsString('запускайте на стенде 1 (b24a)', $e->getMessage(), 'отказ говорит, где запускать');
+            self::assertStringContainsString('здесь стенд 2 (b24b)', $e->getMessage());
         }
         $report = $resync->apply();
         self::assertFalse($report['dry_run']);

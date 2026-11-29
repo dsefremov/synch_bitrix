@@ -107,7 +107,7 @@ if grep -q paused <<<"$OUT"; then echo "OK: $A: отправка на паузе
 work $B >/dev/null || true
 ok "$B: задача, созданная во время паузы, не пришла" $B "not any(x['TITLE']=='TS: R-пока стоит' for x in $TS)"
 OUT=$(cli $B resync plan 2>&1 || true); echo "$OUT"
-if grep -q 'стенд 1' <<<"$OUT"; then echo "OK: на $B не запускается"; else echo "FAIL: $B запустил"; FAILS=$((FAILS+1)); fi
+if grep -q "запускайте на стенде 1 ($A)" <<<"$OUT"; then echo "OK: на $B не запускается, отказ называет стенд 1"; else echo "FAIL: $B запустил"; FAILS=$((FAILS+1)); fi
 OUT=$(cli $A resync apply 2>&1 || true); echo "$OUT"
 if grep -q 'dry-run' <<<"$OUT"; then echo "OK: apply без dry-run отклонён"; else echo "FAIL: apply без dry-run"; FAILS=$((FAILS+1)); fi
 cli $A resync plan | tee /tmp/e2e-catchup-plan1.json | okj "dry-run: отчёт по типам, ничего не применено" "d['dry_run'] and 'task' in d['types']"

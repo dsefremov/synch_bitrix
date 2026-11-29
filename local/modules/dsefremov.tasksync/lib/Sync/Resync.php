@@ -188,7 +188,7 @@ final class Resync
     private function diff(): array
     {
         if ($this->node->nodeId !== $this->node->primaryNode) {
-            throw new \RuntimeException('полную пересинхронизацию запускает только стенд 1 (главный, ' . $this->node->primaryNode . ')');
+            throw new \RuntimeException(sprintf('здесь стенд 2 (%s): полную пересинхронизацию запускайте на стенде 1 (%s) — там cli/resync.php plan, затем apply', $this->node->nodeId, $this->node->primaryNode));
         }
         $types = array_keys($this->node->handlers->schemaVersions());
         $peer = $this->peerCall('buckets', ['types' => $types]);

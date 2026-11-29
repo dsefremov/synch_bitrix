@@ -80,7 +80,7 @@ final class ServiceFactory
         );
         // метка эпохи вне БД (#29): БД восстановлена из бэкапа без этого файла — новая эпоха и полная пересинхронизация.
         // Опция epoch_marker_path — файл вне каталогов, попадающих в бэкап БД (по умолчанию upload модуля)
-        $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker((string) Option::get(Module::ID, 'epoch_marker_path', rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/') . '/upload/' . Module::ID . '/epoch.json'));
+        $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker(self::epochMarkerPath());
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };
@@ -131,6 +131,20 @@ final class ServiceFactory
     public function verifier(): RequestVerifier
     {
         return new RequestVerifier($this->config, new SqlNonceStore($this->db));
+    }
+
+    /** Путь метки эпохи (#29): опция epoch_marker_path, по умолчанию upload модуля — тогда предупреждение (ADR-028) */
+    public static function epochMarkerPath(): string
+    {
+        $path = trim((string) Option::get(Module::ID, 'epoch_marker_path', ''));
+
+        return $path !== '' ? $path : \Dsefremov\Tasksync\Sync\FileEpochMarker::defaultPath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    }
+
+    /** Предупреждение, если метка эпохи попадает в бэкап файлов сайта (null — всё в порядке) */
+    public static function epochMarkerWarning(): ?string
+    {
+        return \Dsefremov\Tasksync\Sync\FileEpochMarker::backupWarning(self::epochMarkerPath(), (string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
     }
 
     public function peerClient(): CurlPeerClient

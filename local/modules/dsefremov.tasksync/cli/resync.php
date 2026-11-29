@@ -58,6 +58,8 @@ try {
             'applied_seq_from_peer' => $c->get(Node::cursor('applied_seq', $node->peerNodeId)),
             'peer_acked_seq' => $c->get(Node::cursor('peer_acked_seq', $node->peerNodeId)),
             'peer_restore_epoch' => $c->get(Node::cursor('peer_restore_epoch', $node->peerNodeId), -1),
+            'epoch_marker_path' => ServiceFactory::epochMarkerPath(),
+            'warnings' => array_values(array_filter([ServiceFactory::epochMarkerWarning()])),
         ],
         'epoch' => isset($opts['reset'])
             ? ['restore_epoch' => RestoreEpoch::reset($node, 'ручной сброс: cli/resync.php epoch --reset'), 'resync_required' => true]
@@ -67,6 +69,11 @@ try {
         default => throw new InvalidArgumentException('команда: status | epoch [--reset] | plan | apply [--force]'),
     };
     echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";
+    if ($command === 'status') {
+        foreach ($out['warnings'] as $w) {
+            fwrite(STDERR, 'ВНИМАНИЕ: ' . $w . "\n");
+        }
+    }
 } catch (Throwable $e) {
     fwrite(STDERR, 'resync: ' . $e->getMessage() . "\n");
     exit(1);

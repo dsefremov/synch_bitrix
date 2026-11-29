@@ -25,4 +25,14 @@ final class FileEpochMarkerTest extends TestCase
         @rmdir($dir . '/sub');
         @rmdir($dir);
     }
+
+    public function testWarningWhenMarkerLivesUnderDocumentRoot(): void
+    {
+        self::assertNotNull(FileEpochMarker::backupWarning('/opt/www/upload/dsefremov.tasksync/epoch.json', '/opt/www'), 'путь по умолчанию — в бэкапе файлов сайта');
+        self::assertNotNull(FileEpochMarker::backupWarning('/opt/www/x/../upload/epoch.json', '/opt/www/'), 'нормализация пути');
+        self::assertNull(FileEpochMarker::backupWarning('/var/lib/tasksync/epoch.json', '/opt/www'));
+        self::assertNull(FileEpochMarker::backupWarning('/opt/www2/epoch.json', '/opt/www'), 'соседний каталог с тем же префиксом — не внутри');
+        self::assertStringContainsString('вне бэкапа', (string) FileEpochMarker::backupWarning('/opt/www/upload/e.json', '/opt/www'));
+        self::assertNull(FileEpochMarker::backupWarning('/opt/www/upload/e.json', ''), 'DOCUMENT_ROOT неизвестен — не гадаем');
+    }
 }

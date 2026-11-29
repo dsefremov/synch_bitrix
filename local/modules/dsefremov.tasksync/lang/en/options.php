@@ -11,3 +11,5 @@ $MESS['DSEFREMOV_TASKSYNC_OPT_TECH_USER'] = 'Technical user (ID) for changes wit
 $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING'] = 'Push server is not configured';
 $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS'] = 'The push server is a mandatory requirement: without it im disables files in chats and task comment attachments are not synced. Reason: #REASON#. Configure the push server (Settings → Push and Pull) and reload the page.';
 $MESS['DSEFREMOV_TASKSYNC_PUSH_OK'] = 'Push server is configured';
+$MESS['DSEFREMOV_TASKSYNC_OPT_EPOCH_MARKER'] = 'Epoch marker path (outside DB and site file backups; empty — upload/dsefremov.tasksync/epoch.json)';
+$MESS['DSEFREMOV_TASKSYNC_EPOCH_MARKER_WARN'] = 'The epoch marker is under DOCUMENT_ROOT: the stand will not detect its own restore from a site backup';
