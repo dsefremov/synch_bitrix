@@ -26,8 +26,8 @@ ok() { local what=$1 st=$2 expr=$3; shift 3; if [ "$(t "$st" state | q "bool($ex
 
 step "0. Чистое состояние; фоновый воркер cron снят на время сценария"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile
-    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php' >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null; t $B limit "{\"value\":100}" >/dev/null' EXIT
 if [ "${E2E_NO_RESET:-}" = 1 ]; then

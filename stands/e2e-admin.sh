@@ -58,8 +58,8 @@ list() { echo "js:${1}.GetAdminList('/bitrix/admin/dsefremov_tasksync_${2}.php?$
 
 step "0. Фоновые воркер и сверка cron сняты; обе БД модуля — «только что поставлен»"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile
-    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php' >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 done
 trap 'up >/dev/null 2>&1 || true; ./cron.sh $A $B >/dev/null' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done

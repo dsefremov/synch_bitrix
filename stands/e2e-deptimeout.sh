@@ -27,8 +27,8 @@ up() { $DOCKER start ${B}_nginx >/dev/null; sleep 2; }
 
 step "0. Чистое состояние; фоновый воркер cron снят; на $B опция dependency_request_minutes=1"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile
-    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php' >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 done
 trap 'up >/dev/null 2>&1 || true; t $B option "{\"name\":\"dependency_request_minutes\",\"value\":\"10\"}" >/dev/null 2>&1 || true; ./cron.sh $A $B >/dev/null' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done
