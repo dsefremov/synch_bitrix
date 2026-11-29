@@ -119,7 +119,8 @@ ok "этап 4, п. 1: файл на $B уже скачан (задание за
 # пробуждение — deps_epoch $B в hello (раз в минуту), а не повтор каждые 30 с и не часовая перепроверка
 sleep 62; sync
 echo "чат $B: $(show_chat $B $G)"
-ok "#25: сообщение с файлом на $B, файл в хранилище мессенджера, sha256 как на $A" $B "[[f['NAME'], f['SHA256'], f['STORAGE']] for m in $T['CHAT'] for f in m['FILES']]==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([(f['NAME'], f['SHA256'], f['STORAGE']) for m in $T['CHAT'] for f in m['FILES']])" "$G")"
+# im 26.1500: системное «добавил файл» в чате задачи тоже несёт файл — системные не синхронизируются, сравниваем сообщения людей
+ok "#25: сообщение с файлом на $B, файл в хранилище мессенджера, sha256 как на $A" $B "[[f['NAME'], f['SHA256'], f['STORAGE']] for m in $T['CHAT'] if m['AUTHOR']!='system' for f in m['FILES']]==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([(f['NAME'], f['SHA256'], f['STORAGE']) for m in $T['CHAT'] if m['AUTHOR']!='system' for f in m['FILES']])" "$G")"
 echo "журнал копии в чат $B: $(t $B state | q "[s['LEVEL']+': '+s['MESSAGE'] for s in d['signals'] if s['CODE']=='chat_file_copy']")"
 ok "п. 11: строка журнала — от чьего имени создана копия файла в чате" $B "any(s['CODE']=='chat_file_copy' and s['LEVEL']=='info' and ('от имени автора' in s['MESSAGE'] or 'от системного пользователя' in s['MESSAGE']) for s in d['signals'])"
 
@@ -144,7 +145,11 @@ ok "этап 4, п. 1: сообщение опубликовано без вло
 ok "этап 4, п. 1: сигнал chat_attachment_missing" $B "any(s['CODE']=='chat_attachment_missing' and 'запись-встречи.bin' in s['MESSAGE'] for s in d['signals'])"
 
 step "10. #25 Открепление с $B: на $A откреплён, с Диска не удалён"
-t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null; sync
+echo "вторая задача до открепления: $A $(t $A state | q "[f['NAME'] for f in $T['FILES']]" "$G2"), $B $(t $B state | q "[f['NAME'] for f in $T['FILES']]" "$G2"), задания файлов $B: $(t $B state | q "len(d['file_jobs'])")"
+t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null
+echo "вторая задача на $B после открепления: $(t $B state | q "[f['NAME'] for f in $T['FILES']]" "$G2")"
+sync
+echo "вторая задача после sync: $A $(t $A state | q "[f['NAME'] for f in $T['FILES']]" "$G2"), $B $(t $B state | q "[f['NAME'] for f in $T['FILES']]" "$G2")"
 ok "#25: на $A вторая задача без файла" $A "[x for x in d['tasks'] if x['GUID']==sys.argv[2]][0]['FILES']==[]" "$G2"
 ok "#25: файл остался прикреплён к первой задаче на $A" $A "'смета.txt' in [f['NAME'] for f in $T['FILES']]" "$G"
 
