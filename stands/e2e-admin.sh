@@ -75,7 +75,13 @@ t $A task_update "{\"guid\":\"$GC\",\"fields\":{\"TITLE\":\"TS: общая — �
 sleep 1
 t $B task_update "{\"guid\":\"$GC\",\"fields\":{\"TITLE\":\"TS: общая — правка B\"}}" >/dev/null
 rounds 3
-ok "$A: конфликт в журнале (TITLE)" $A "any(c['FIELD']=='TITLE' for c in d['conflicts'])"
+# журнал конфликтов пишет сторона, где входящая правка проиграла (LWW): вторая пара правок — в обратном порядке
+t $B task_update "{\"guid\":\"$GC\",\"fields\":{\"DESCRIPTION\":\"описание — правка B\"}}" >/dev/null
+sleep 1
+t $A task_update "{\"guid\":\"$GC\",\"fields\":{\"DESCRIPTION\":\"описание — правка A\"}}" >/dev/null
+rounds 3
+ok "$A: конфликт в журнале (DESCRIPTION)" $A "any(c['FIELD']=='DESCRIPTION' for c in d['conflicts'])"
+for s in $A $B; do ok "$s: победили поздние правки (TITLE от $B, DESCRIPTION от $A)" $s "any(x['TITLE']=='TS: общая — правка B' and x['DESCRIPTION']=='описание — правка A' for x in $TS)"; done
 ok "$B: конфликт в журнале (TITLE)" $B "any(c['FIELD']=='TITLE' for c in d['conflicts'])"
 
 step "3. Dead letter на $A: три задачи с исчерпанными попытками"

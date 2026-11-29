@@ -67,6 +67,15 @@ final class AlertNotifier
                 $log[] = 'алерт ' . $code . ' снят';
             }
         }
+        // уведомления, оставшиеся без отметки (сброс курсоров, переустановка модуля): прошедшие алерты тоже снять
+        $list = \CAdminNotify::GetList([], ['MODULE_ID' => Module::ID, 'LID' => 'ru']);
+        while (\is_object($list) && \is_array($row = $list->Fetch())) {
+            $tag = (string) ($row['TAG'] ?? '');
+            if (str_starts_with($tag, self::TAG) && !isset($active[substr($tag, \strlen(self::TAG))])) {
+                \CAdminNotify::DeleteByTag($tag);
+                $log[] = 'алерт ' . substr($tag, \strlen(self::TAG)) . ' снят (без отметки)';
+            }
+        }
 
         return $log;
     }
