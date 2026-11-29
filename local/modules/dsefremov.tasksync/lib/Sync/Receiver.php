@@ -1,0 +1,313 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Dsefremov\Tasksync\Sync;
+
+use Dsefremov\Tasksync\Clock\FutureEventException;
+use Dsefremov\Tasksync\Clock\Hlc;
+use Dsefremov\Tasksync\Conflict\FieldVersion;
+use Dsefremov\Tasksync\Conflict\Resolution;
+use Dsefremov\Tasksync\Conflict\SqlConflictLog;
+use Dsefremov\Tasksync\Entity\EntityHandler;
+use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
+use Dsefremov\Tasksync\Envelope\Envelope;
+use Dsefremov\Tasksync\Envelope\EnvelopeException;
+use Dsefremov\Tasksync\Queue\SqlInbox;
+use Dsefremov\Tasksync\Registry\GuidRecord;
+use Dsefremov\Tasksync\Registry\RegistryConflictException;
+use Dsefremov\Tasksync\State\SyncState;
+
+/**
+ * Приём пакета со второго стенда (#14, #15, #17, #18). Для каждого конверта:
+ * дедупликация по event_id и op_key → проверка схемы и часов → зависимости → пополевой LWW,
+ * «удаление побеждает» → применение под флагом подавления → запись в inbox → сдвиг applied_seq.
+ */
+final class Receiver
+{
+    /** Ошибка, которую стоит повторить (не пишется в inbox, отправитель повторит доставку) */
+    public const RETRY = 'retry';
+
+    /** @var list<string> журнал приёма (неизвестные поля и т.п.) */
+    public array $log = [];
+
+    public function __construct(private readonly Node $node) {}
+
+    /**
+     * @param array<mixed> $request {envelopes: list<конверт>}
+     *
+     * @return array{node: string, applied_seq: int, results: list<array<string, mixed>>}
+     */
+    public function receive(array $request): array
+    {
+        $results = [];
+        $envelopes = $request['envelopes'] ?? null;
+        if (!\is_array($envelopes) || !array_is_list($envelopes)) {
+            throw new EnvelopeException('envelopes: ожидается список');
+        }
+        foreach ($envelopes as $i => $raw) {
+            if (!\is_array($raw)) {
+                $results[] = ['index' => $i, 'status' => SqlInbox::FAILED, 'error' => 'конверт не объект'];
+                continue;
+            }
+            $results[] = $this->receiveOne($raw);
+        }
+
+        return [
+            'node' => $this->node->nodeId,
+            'applied_seq' => $this->node->cursors->get(Node::cursor('applied_seq', $this->node->peerNodeId)),
+            'results' => $results,
+        ];
+    }
+
+    /**
+     * @param array<mixed> $raw
+     *
+     * @return array<string, mixed>
+     */
+    public function receiveOne(array $raw): array
+    {
+        $unknown = [];
+        try {
+            $e = Envelope::fromArray($raw, $unknown);
+        } catch (EnvelopeException $ex) {
+            $eventId = \is_string($raw['event_id'] ?? null) ? $raw['event_id'] : null;
+
+            return ['event_id' => $eventId, 'status' => SqlInbox::FAILED, 'error' => $ex->getMessage()];
+        }
+        if ($unknown !== []) {
+            $this->log[] = sprintf('%s: неизвестные поля конверта проигнорированы: %s', $e->eventId, implode(', ', $unknown));
+        }
+        $base = ['event_id' => $e->eventId, 'seq' => $e->seq];
+        if ($e->originNode !== $this->node->peerNodeId) {
+            return $base + ['status' => SqlInbox::FAILED, 'error' => 'origin_node не совпадает с пиром'];
+        }
+        $seen = $this->node->inbox->find($e->eventId);
+        if ($seen !== null && \in_array($seen['status'], SqlInbox::FINAL, true)) {
+            $stored = [];
+            foreach ($seen['result'] as $k => $v) {
+                $stored[(string) $k] = $v;
+            }
+
+            return $base + ['status' => $seen['status'], 'duplicate' => true] + $stored;
+        }
+        $now = $this->node->now();
+        try {
+            $outcome = $this->node->db->transaction(function () use ($e, $now): array {
+                $handler = $this->node->handlers->get($e->entityType);
+                if (!\in_array($e->entitySchemaVersion, $handler->supportedSchemaVersions(), true)) {
+                    throw new EnvelopeException(sprintf('entity_schema_version %d не поддерживается для %s', $e->entitySchemaVersion, $e->entityType));
+                }
+                if ($this->node->inbox->opKeyApplied($e->opKey)) {
+                    $outcome = ['status' => SqlInbox::SKIPPED, 'reason' => 'op_key уже применён'];
+                } else {
+                    $outcome = $this->apply($e);
+                }
+                /** @var list<string> $waiting */
+                $waiting = $outcome['waiting_for'] ?? [];
+                $status = \is_string($outcome['status'] ?? null) ? $outcome['status'] : SqlInbox::FAILED;
+                $this->node->inbox->record($e, $status, array_diff_key($outcome, ['status' => 1, 'waiting_for' => 1]), $waiting, $now);
+                $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
+                $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
+
+                return $outcome;
+            });
+        } catch (EnvelopeException|UnknownEntityTypeException|RegistryConflictException|FutureEventException $ex) {
+            $outcome = ['status' => SqlInbox::FAILED, 'error' => $ex->getMessage()];
+            $this->node->db->transaction(function () use ($e, $outcome, $now): void {
+                $this->node->inbox->record($e, SqlInbox::FAILED, ['error' => $outcome['error']], [], $now);
+                $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
+                $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
+            });
+        } catch (\Throwable $ex) {
+            $this->log[] = sprintf('%s: временная ошибка: %s', $e->eventId, $ex->getMessage());
+
+            return $base + ['status' => self::RETRY, 'error' => 'временная ошибка получателя'];
+        }
+
+        return $base + $outcome;
+    }
+
+    /** @return array<string, mixed> */
+    private function apply(Envelope $e): array
+    {
+        $handler = $this->node->handlers->get($e->entityType);
+        // часы: самая поздняя метка конверта (будущее > 10 мин — отказ, расхождение > 5 с — сигнал)
+        $latest = $e->hlc;
+        foreach ($e->fields as $f) {
+            if ($f['hlc']->compareTime($latest) > 0) {
+                $latest = $f['hlc'];
+            }
+        }
+        $this->node->clock->receive($latest);
+
+        $missing = [];
+        foreach ($e->dependsOn as $dep) {
+            $r = $this->node->registry->findByGuid($dep);
+            if ($r === null || $r->localId === null) {
+                $missing[] = $dep;
+            }
+        }
+        if ($missing !== []) {
+            return ['status' => SqlInbox::PARKED, 'waiting_for' => $missing];
+        }
+
+        return SyncContext::applying(fn(): array => $e->op === Envelope::OP_DELETE
+            ? $this->applyDelete($e, $handler)
+            : $this->applyUpsert($e, $handler));
+    }
+
+    /** @return array<string, mixed> */
+    private function applyDelete(Envelope $e, EntityHandler $handler): array
+    {
+        $record = $this->node->registry->findByGuid($e->guid);
+        if ($record === null) {
+            $this->node->registry->markDeleted($e->guid, $e->hlc, $e->entityType, $e->originNode);
+
+            return ['status' => SqlInbox::APPLIED, 'action' => 'tombstone'];
+        }
+        if ($record->isDeleted()) {
+            $this->node->registry->markDeleted($record->guid, $e->hlc);
+
+            return ['status' => SqlInbox::SKIPPED, 'reason' => 'уже удалено'];
+        }
+        // удаление побеждает правку: локальные правки позже метки удаления — в журнал конфликтов
+        $conflicts = 0;
+        $snapshot = $record->localId === null ? null : $handler->snapshot($record->localId);
+        foreach ($this->node->state->fields($record->guid) as $field => $version) {
+            if ($version->hlc->compareTime($e->hlc) > 0) {
+                $this->node->conflicts->record($record->guid, $e->entityType, $field, SqlConflictLog::RULE_DELETE_WINS, $e->hlc, $version->hlc, $snapshot[$field] ?? null);
+                ++$conflicts;
+            }
+        }
+        if ($record->localId !== null) {
+            $handler->delete($record->localId);
+        }
+        $this->node->registry->markDeleted($record->guid, $e->hlc);
+        $this->rememberPeerVersion($record->guid, $e, null);
+
+        return ['status' => $conflicts > 0 ? SqlInbox::CONFLICT : SqlInbox::APPLIED, 'action' => 'deleted', 'conflicts' => $conflicts];
+    }
+
+    /** @return array<string, mixed> */
+    private function applyUpsert(Envelope $e, EntityHandler $handler): array
+    {
+        $record = $this->node->registry->findByGuid($e->guid);
+        $incoming = [];
+        foreach ($e->fields as $name => $f) {
+            $incoming[$name] = $f['v'];
+        }
+        $hlcs = [];
+        foreach ($e->fields as $name => $f) {
+            $hlcs[$name] = (string) $f['hlc'];
+        }
+        if ($e->entitySchemaVersion !== $handler->schemaVersion()) {
+            $incoming = $handler->upgrade($e->entitySchemaVersion, $incoming);
+            // метки идут за полями при переименовании; вычисляемые поля получают метку операции
+            $hlcs = $handler->upgrade($e->entitySchemaVersion, $hlcs);
+        }
+        if ($record !== null && $record->isDeleted()) {
+            // правка против удаления: удаление побеждает, правка — в журнал
+            $deletedAt = $record->hlcDeleted ?? new Hlc(0, 0, $this->node->nodeId);
+            foreach ($e->fields as $name => $f) {
+                $this->node->conflicts->record($record->guid, $e->entityType, $name, SqlConflictLog::RULE_DELETE_WINS, $deletedAt, $f['hlc'], $f['v']);
+            }
+
+            return ['status' => SqlInbox::CONFLICT, 'action' => 'ignored_deleted', 'conflicts' => \count($e->fields)];
+        }
+        $local = $record?->localId !== null ? $handler->snapshot($record->localId) : null;
+        if ($record !== null && $local !== null) {
+            // неотправленные локальные правки должны иметь метку до сравнения
+            ChangeRecorder::stampChangedFields($this->node, $record->guid, $local);
+        }
+        $known = $record === null ? [] : $this->node->state->fields($record->guid);
+        $toApply = [];
+        $newVersions = [];
+        $conflicts = 0;
+        // локальная правка ещё не доставлена пиру — значит, правки параллельные (иначе это просто новая версия)
+        $unsentLocal = $record !== null && $this->node->outbox->hasUnsent($record->guid);
+        foreach ($incoming as $name => $value) {
+            $hlc = $this->fieldHlc($hlcs, $e, $name);
+            $remote = FieldVersion::of($value, $hlc);
+            $localVersion = $known[$name] ?? null;
+            $resolution = $this->node->resolver->resolveField($localVersion, $remote);
+            if ($resolution === Resolution::ApplyRemote) {
+                $toApply[$name] = $value;
+                $newVersions[$name] = $remote;
+                if ($unsentLocal && $localVersion !== null && $localVersion->hlc->node === $this->node->nodeId
+                    && $local !== null && \array_key_exists($name, $local)) {
+                    $this->logConflict($e, $name, $hlc, $localVersion->hlc, $local[$name]);
+                    ++$conflicts;
+                }
+            } elseif ($resolution === Resolution::KeepLocal) {
+                \assert($localVersion !== null);
+                if ($localVersion->concurrentWith($remote)) {
+                    $this->logConflict($e, $name, $localVersion->hlc, $hlc, $value);
+                    ++$conflicts;
+                }
+            } elseif ($localVersion !== null && $hlc->compare($localVersion->hlc) > 0) {
+                $newVersions[$name] = $remote; // то же значение — сходимся к большей метке
+            }
+        }
+        $action = 'none';
+        $localId = $record?->localId;
+        if ($localId === null || $local === null) {
+            $localId = $handler->apply(null, $incoming);
+            $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+            $action = 'created';
+            foreach ($incoming as $name => $value) {
+                $newVersions[$name] = FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name));
+            }
+        } elseif ($toApply !== []) {
+            $handler->apply($localId, $toApply);
+            $action = 'updated';
+        }
+        foreach ($newVersions as $name => $version) {
+            $this->node->state->saveField($e->guid, $name, $version);
+        }
+        $after = $handler->snapshot($localId);
+        $this->rememberPeerVersion($e->guid, $e, $after === null ? null : ChangeRecorder::fingerprint($after));
+
+        return [
+            'status' => $conflicts > 0 ? SqlInbox::CONFLICT : ($action === 'none' ? SqlInbox::SKIPPED : SqlInbox::APPLIED),
+            'action' => $action,
+            'conflicts' => $conflicts,
+        ];
+    }
+
+    /** @param array<string, mixed> $hlcs */
+    private function fieldHlc(array $hlcs, Envelope $e, string $name): Hlc
+    {
+        $value = $hlcs[$name] ?? null;
+        if (\is_string($value)) {
+            try {
+                return Hlc::parse($value);
+            } catch (\InvalidArgumentException) {
+            }
+        }
+
+        return $e->hlc;
+    }
+
+    private function logConflict(Envelope $e, string $field, Hlc $winner, Hlc $loser, mixed $loserValue): void
+    {
+        $rule = $winner->compareTime($loser) === 0 ? SqlConflictLog::RULE_TIE_PRIMARY : SqlConflictLog::RULE_LWW;
+        $this->node->conflicts->record($e->guid, $e->entityType, $field, $rule, $winner, $loser, $loserValue);
+    }
+
+    private function rememberPeerVersion(string $guid, Envelope $e, ?string $hash): void
+    {
+        $state = $this->node->state->get($guid);
+        $this->node->state->save($guid, new SyncState(
+            $state->localVersion,
+            max($state->peerVersionSeen, $e->version),
+            $hash ?? $state->lastSyncedHash,
+        ));
+    }
+
+    /** Для тестов и диагностики */
+    public function record(string $guid): ?GuidRecord
+    {
+        return $this->node->registry->findByGuid($guid);
+    }
+}

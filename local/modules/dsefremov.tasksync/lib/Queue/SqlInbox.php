@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Dsefremov\Tasksync\Queue;
+
+use Dsefremov\Tasksync\Db\Db;
+use Dsefremov\Tasksync\Envelope\Envelope;
+use Dsefremov\Tasksync\Registry\SqlGuidRegistry;
+
+/**
+ * Входящий журнал (#15, #17): уникальный event_id, op_key, итог применения. Итоговые статусы двигают
+ * applied_seq; parked (ждёт зависимость) — нет, отправитель повторит доставку.
+ */
+final class SqlInbox
+{
+    public const APPLIED = 'applied';
+    public const SKIPPED = 'skipped';
+    public const CONFLICT = 'conflict';
+    public const FAILED = 'failed';
+    public const PARKED = 'parked';
+
+    public const FINAL = [self::APPLIED, self::SKIPPED, self::CONFLICT, self::FAILED];
+
+    public function __construct(private readonly Db $db) {}
+
+    /** @return array{status: string, result: array<mixed>}|null */
+    public function find(string $eventId): ?array
+    {
+        $row = $this->db->fetchOne('SELECT STATUS, RESULT FROM b_tasksync_inbox WHERE EVENT_ID = ?', [$eventId]);
+        if ($row === null) {
+            return null;
+        }
+        $result = json_decode((string) ($row['RESULT'] ?? '[]'), true);
+
+        return ['status' => (string) $row['STATUS'], 'result' => \is_array($result) ? $result : []];
+    }
+
+    /** Та же операция уже применена (другой event_id, то же содержимое) */
+    public function opKeyApplied(string $opKey): bool
+    {
+        return $this->db->fetchOne(
+            'SELECT 1 AS X FROM b_tasksync_inbox WHERE OP_KEY = ? AND STATUS IN (?, ?)',
+            [$opKey, self::APPLIED, self::CONFLICT],
+        ) !== null;
+    }
+
+    /**
+     * @param array<mixed> $result
+     * @param list<string> $waitingFor
+     */
+    public function record(Envelope $e, string $status, array $result, array $waitingFor, int $now): void
+    {
+        $json = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $waiting = $waitingFor === [] ? null : implode(',', $waitingFor);
+        $updated = $this->db->execute(
+            'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = ?, RECEIVED_AT = ? WHERE EVENT_ID = ?',
+            [$status, $json, $waiting, $now, $e->eventId],
+        );
+        if ($updated === 0) {
+            $this->db->execute(
+                'INSERT INTO b_tasksync_inbox (EVENT_ID, OP_KEY, ORIGIN_NODE, SEQ, ENTITY_TYPE, GUID, STATUS, WAITING_FOR, RESULT, RECEIVED_AT) VALUES (?, ?, ?, ?, ?, UNHEX(?), ?, ?, ?, ?)',
+                [$e->eventId, $e->opKey, $e->originNode, $e->seq, $e->entityType, SqlGuidRegistry::hex($e->guid), $status, $waiting, $json, $now],
+            );
+        }
+    }
+
+    /** Сдвиг applied_seq узла по сплошному префиксу итоговых записей */
+    public function contiguousApplied(string $originNode, int $current): int
+    {
+        $rows = $this->db->fetchAll(
+            'SELECT SEQ FROM b_tasksync_inbox WHERE ORIGIN_NODE = ? AND SEQ > ? AND STATUS IN (?, ?, ?, ?) ORDER BY SEQ',
+            [$originNode, $current, ...self::FINAL],
+        );
+
+        return Watermark::advance($current, array_map(static fn(array $r): int => (int) $r['SEQ'], $rows));
+    }
+
+    /** Хранение 30 дней (ARCH.md 3.5) */
+    public function purge(int $olderThan): int
+    {
+        return $this->db->execute(
+            'DELETE FROM b_tasksync_inbox WHERE RECEIVED_AT < ? AND STATUS IN (?, ?, ?, ?)',
+            [$olderThan, ...self::FINAL],
+        );
+    }
+}
