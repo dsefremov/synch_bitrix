@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Сквозная проверка этапа 3 на двух стендах: чек-листы (#23, ADR-001), чат задачи (#24, ADR-006/007),
-# файлы задач и комментариев (#25, ARCH 3.7). Действия — штатным API портала (фасад чек-листов,
-# CIMMessenger/CIMDisk, Диск, задачи через шлюз модуля), события модуля пишут outbox так же, как из интерфейса.
+# файлы задач и комментариев (#25, ARCH 3.7); ревью этапа 3: очередь скачивания после коммита и файл 60 МБ
+# при memory_limit 128M (ADR-022), новая версия файла, перенос пункта чек-листа, журнал копии файла в чат.
+# Действия — штатным API портала (фасад чек-листов, CIMMessenger/CIMDisk, Диск, задачи через шлюз модуля), события модуля пишут outbox так же, как из интерфейса.
 # Нужен включённый push-сервер стенда (stands/pull.sh): без него im отключает файлы в чатах.
 #   DOCKER="sudo docker" stands/e2e-entities.sh 2>&1 | tee e2e-entities.log
 set -euo pipefail
@@ -18,6 +19,9 @@ except ValueError: sys.exit('не JSON: '+raw[:600])
 print(eval(sys.argv[1]))" "$@"; }
 work() { ./worker.sh "$1" "${@:2}"; }
 sync() { for i in 1 2 3; do work $A >/dev/null; work $B >/dev/null; done; }
+DBCONN=/opt/www/bitrix/php_interface/dbconn.php
+# memory_limit портала (dbconn.php делает ini_set — он сильнее php.ini): на время шага с файлом 60 МБ
+mem_limit() { for s in $A $B; do $DOCKER exec -u bitrix ${s}_php sed -i -E "s/@ini_set\(\"memory_limit\", \"[0-9]+M\"\);/@ini_set(\"memory_limit\", \"$1\");/" $DBCONN; done; }
 FAILS=0
 ok() { local what=$1 st=$2 expr=$3; shift 3; if [ "$(t "$st" state | q "bool($expr)" "$@")" = "True" ]; then echo "OK: $what"; else echo "FAIL: $what"; FAILS=$((FAILS+1)); fi; }
 # выражения над задачей с GUID sys.argv[2]
@@ -31,7 +35,7 @@ for s in $A $B; do
     $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
     while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
 done
-trap './cron.sh $A $B >/dev/null; t $B file_limit "{\"mb\":100}" >/dev/null' EXIT
+trap './cron.sh $A $B >/dev/null; t $B file_limit "{\"mb\":100}" >/dev/null; mem_limit 1024M' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done
 work $A --hello >/dev/null; work $B --hello >/dev/null
 t $A user_add '{"login":"ts_ivan","email":"ivan@corp.test","name":"Иван"}' >/dev/null
@@ -108,8 +112,12 @@ step "8. #25 Вложение комментария: копия в папку �
 t $A file_upload '{"name":"фото-стойки.jpg","content":"JPEG: стойка 42U","as":"ts_ivan"}' >/dev/null
 t $A msg_post "{\"guid\":\"$G\",\"text\":\"Фото стойки\",\"files\":[\"фото-стойки.jpg\"],\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null
 sync
+ok "ADR-022: сообщение с вложением ждёт, пока файл скачается (очередь файлов после коммита)" $B "not any(m['MESSAGE']=='Фото стойки' for m in $T['CHAT'])" "$G"
+sleep 32; sync  # повтор доставки сообщения у отправителя — через 30 с
 echo "чат $B: $(show_chat $B $G)"
 ok "#25: сообщение с файлом на $B, файл в хранилище мессенджера, sha256 как на $A" $B "[[f['NAME'], f['SHA256'], f['STORAGE']] for m in $T['CHAT'] for f in m['FILES']]==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([(f['NAME'], f['SHA256'], f['STORAGE']) for m in $T['CHAT'] for f in m['FILES']])" "$G")"
+echo "журнал копии в чат $B: $(t $B state | q "[s['LEVEL']+': '+s['MESSAGE'] for s in d['signals'] if s['CODE']=='chat_file_copy']")"
+ok "п. 11: строка журнала — от чьего имени создана копия файла в чате" $B "any(s['CODE']=='chat_file_copy' and s['LEVEL']=='info' and ('от имени автора' in s['MESSAGE'] or 'от системного пользователя' in s['MESSAGE']) for s in d['signals'])"
 
 step "9. #25 Больше лимита (на $B лимит 1 МБ): failed с причиной, задача — без файла; правка на $B его не открепляет"
 t $B file_limit '{"mb":1}' >/dev/null
@@ -128,10 +136,54 @@ t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"
 ok "#25: на $A вторая задача без файла" $A "[x for x in d['tasks'] if x['GUID']==sys.argv[2]][0]['FILES']==[]" "$G2"
 ok "#25: файл остался прикреплён к первой задаче на $A" $A "'смета.txt' in [f['NAME'] for f in $T['FILES']]" "$G"
 
+step "10a. #25 Новая версия файла (onAfterAddVersion): тот же файл на $B, содержимое заменено после коммита"
+DISK_B=$(t $B state | q "[f['DISK_ID'] for f in $T['FILES'] if f['NAME']=='смета.txt'][0]" "$G")
+t $A file_version '{"name":"смета.txt","content":"итого 120000 руб. (версия 2)","as":"ts_ivan"}' | q "d['version']" >/dev/null
+sync
+echo "файлы $A: $(show_files $A $G)"
+echo "файлы $B: $(show_files $B $G)"
+ok "п. 13: новая версия на $B — sha256 как у новой версии на $A" $B "[f['SHA256'] for f in $T['FILES'] if f['NAME']=='смета.txt']==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([f['SHA256'] for f in $T['FILES'] if f['NAME']=='смета.txt'])" "$G")"
+ok "п. 13: на $B тот же файл Диска (версия, не новый файл), GUID файла один" $B "[f['DISK_ID'] for f in $T['FILES'] if f['NAME']=='смета.txt']==[int(sys.argv[3])] and len([r for r in d['registry'] if r['ENTITY_TYPE']=='file' and int(r['LOCAL_ID'])==int(sys.argv[3])])==1" "$G" "$DISK_B"
+ok "п. 13: версия без эха — у $A ничего не ждёт отправки" $A "not any(o['STATUS'] in ('pending','retry') for o in d['outbox'])"
+
+step "10b. п. 5: перенос пункта в другой чек-лист — сигнал checklist_parent_changed, без молчаливого расхождения"
+t $A cl_add "{\"guid\":\"$G\",\"title\":\"Закупка\",\"as\":\"ts_ivan\"}" >/dev/null
+sync
+t $A cl_move "{\"guid\":\"$G\",\"title\":\"Заказать сервер\",\"parent\":\"Закупка\",\"as\":\"ts_ivan\"}" | q "d['moved']" >/dev/null
+sync
+# смену родителя ловит сверка (ревью этапа 3, п. 5): событие сохранения чек-листа её не несёт
+echo "сверка $A: $(t $A reconcile | q "d['reconcile'].strip()")"
+sync
+echo "чек-лист $A: $(show_cl $A $G)"
+echo "чек-лист $B: $(show_cl $B $G)"
+for s in $A $B; do echo "сигнал $s: $(t $s state | q "[s['MESSAGE'][:160] for s in d['signals'] if s['CODE']=='checklist_parent_changed']")"; done
+ok "п. 5: на $B сигнал checklist_parent_changed (получатель не расходится молча)" $B "any(s['CODE']=='checklist_parent_changed' and 'Заказать сервер' in s['MESSAGE'] for s in d['signals'])"
+ok "п. 5: v1 — на $B пункт у прежнего родителя (README «Ограничения v1»), остальное сошлось" $B "[(i['PARENT'], i['DONE']) for i in $T['CHECKLIST'] if i['TITLE']=='Заказать сервер']==[('Подготовка', True)] and 'Закупка' in [i['TITLE'] for i in $T['CHECKLIST']]" "$G"
+
+step "10c. п. 12: файл 60 МБ при memory_limit = 128M на обоих стендах — поток, скачивание после коммита"
+t $B file_limit '{"mb":100}' >/dev/null
+mem_limit 128M
+for s in $A $B; do echo "$s memory_limit: $($DOCKER exec -u bitrix ${s}_php php -r '$_SERVER["DOCUMENT_ROOT"]="/opt/www"; define("NOT_CHECK_PERMISSIONS",true); require "/opt/www/bitrix/modules/main/include/prolog_before.php"; echo ini_get("memory_limit");' 2>/dev/null)"; done
+t $A file_upload '{"name":"дамп-60мб.bin","size":62914560,"as":"ts_ivan"}' >/dev/null
+t $A task_update "{\"guid\":\"$G\",\"as\":\"ts_ivan\",\"fields\":{\"FILES\":[\"смета.txt\",\"образ-диска.bin\",\"дамп-60мб.bin\"]}}" >/dev/null
+work $A >/dev/null
+ok "п. 12: конверт применён без файла — задание в очереди скачивания $B" $B "any(j['STATUS']=='pending' for j in d['file_jobs']) and 'дамп-60мб.bin' not in [f['NAME'] for f in $T['FILES']]" "$G"
+WB=$(work $B); echo "$WB"
+if grep -q "дамп-60мб.bin.*скачан потоком" <<<"$WB"; then echo "OK: воркер $B скачал файл потоком (строка журнала выше)"; else echo "FAIL: нет строки о скачивании"; FAILS=$((FAILS+1)); fi
+sync
+echo "файлы $B: $(show_files $B $G)"
+echo "отдача $A: $(t $A state | q "{c['NAME']: c['VALUE'] for c in d['cursors']}")"
+ok "п. 12: файл 60 МБ на $B, sha256 как на $A" $B "[(f['SIZE'], f['SHA256']) for f in $T['FILES'] if f['NAME']=='дамп-60мб.bin']==[(62914560, json.loads(sys.argv[3]))]" "$G" "$(t $A state | q "json.dumps([f['SHA256'] for f in $T['FILES'] if f['NAME']=='дамп-60мб.bin'][0])" "$G")"
+ok "п. 12: эндпоинт $A отдал 60 МБ потоком, пик памяти отдачи меньше 48 МБ" $A "{c['NAME']: int(c['VALUE']) for c in d['cursors']}.get('file_stream_last_bytes')==62914560 and {c['NAME']: int(c['VALUE']) for c in d['cursors']}.get('file_stream_peak_memory',1<<40) < 48*1048576"
+ok "п. 12: очередь скачивания $B пуста" $B "d['file_jobs']==[]"
+mem_limit 1024M
+
 step "11. Итог: очереди"
 for s in $A $B; do echo "$s outbox: $(t $s state | q "sorted(set((o['ENTITY_TYPE'], o['STATUS']) for o in d['outbox']))")"; done
 ok "на $A нет dead/retry" $A "not any(o['STATUS'] in ('dead','retry','waiting_dep') for o in d['outbox'])"
 ok "на $B нет dead/retry" $B "not any(o['STATUS'] in ('dead','retry','waiting_dep') for o in d['outbox'])"
+ok "очереди скачивания файлов пусты" $B "d['file_jobs']==[]"
+for s in $A $B; do ok "п. 14: на $s нет clock_skew с отрицательным «впереди»" $s "not any(s['CODE']=='clock_skew' and 'на -' in s['MESSAGE'] for s in d['signals'])"; done
 for s in $A $B; do echo "$s ID задачи: $(t $s state | q "$T['ID']" "$G")"; done
 echo "G=$G G2=$G2"
 echo

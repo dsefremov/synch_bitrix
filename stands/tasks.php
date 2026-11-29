@@ -16,6 +16,8 @@
 //   file_upload {"name":..,"content":..|"size":байт} — файл в «Загруженные файлы» пользователя "as"
 //   task_update {"fields":{"FILES":[имена файлов]}} — прикрепить к задаче; msg_post {"files":[имена]} — в сообщение
 //   file_limit {"mb":N} — лимит файла (max_file_size_mb)
+//   file_version {"name":..,"content":..|"size":байт} — новая версия файла Диска, как правка документа (событие onAfterAddVersion)
+//   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -85,6 +87,18 @@ $msgByText = static function (int $taskId, string $text) use ($messages): array 
         }
     }
     exit("нет сообщения $text\n");
+};
+// содержимое файла: "content" или "size" случайных байт кусками по 1 МБ (60 МБ не держим в памяти)
+$bytes = static function (string $path, array $args): void {
+    $fh = fopen($path, 'wb');
+    if (isset($args['size'])) {
+        for ($left = (int) $args['size']; $left > 0; $left -= 1048576) {
+            fwrite($fh, random_bytes(min(1048576, $left)));
+        }
+    } else {
+        fwrite($fh, (string) ($args['content'] ?? ''));
+    }
+    fclose($fh);
 };
 $run = static function (\Closure $fn) use ($args, $userId): void {
     // от имени пользователя, как в браузере: события модуля видят автора, корзина — владельца
@@ -202,14 +216,51 @@ switch ($action) {
         break;
     case 'file_upload':
         $uid = $userId((string) ($args['as'] ?? 'admin'));
-        $tmp = tempnam(sys_get_temp_dir(), 'ts');
-        file_put_contents($tmp, isset($args['size']) ? random_bytes((int) $args['size']) : (string) ($args['content'] ?? ''));
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ts');
+        $bytes($tmp, $args);
         $arr = CFile::MakeFileArray($tmp);
         $arr['name'] = (string) $args['name'];
         $folder = \Bitrix\Disk\Driver::getInstance()->getStorageByUserId($uid)->getFolderForUploadedFiles();
         $file = $folder->uploadFile($arr, ['NAME' => (string) $args['name'], 'CREATED_BY' => $uid], [], true);
         unlink($tmp);
         $out['id'] = $file ? (int) $file->getId() : implode('; ', array_map(static fn($e) => $e->getMessage(), $folder->getErrors()));
+        break;
+    case 'file_version':
+        $id = $fileByName((string) $args['name']);
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ts');
+        $bytes($tmp, $args);
+        $arr = CFile::MakeFileArray($tmp);
+        $arr['name'] = (string) $args['name'];
+        $run(static function () use ($id, $arr, $uid, &$out): void {
+            $v = \Bitrix\Disk\File::loadById($id)?->uploadVersion($arr, $uid);
+            $out['version'] = $v ? (int) $v->getId() : null;
+        });
+        @unlink($tmp);
+        break;
+    case 'cl_move':
+        $taskId = $taskByGuid($args);
+        $item = $itemByTitle($taskId, (string) $args['title']);
+        $parent = $itemByTitle($taskId, (string) $args['parent']);
+        $run(static function () use ($taskId, $item, $parent, &$out): void {
+            $c = \Bitrix\Tasks\V2\Internal\DI\Container::getInstance();
+            $list = $c->get(\Bitrix\Tasks\V2\Public\Provider\CheckListProvider::class)
+                ->getByEntity(entityId: $taskId, userId: ActingUser::id(), type: \Bitrix\Tasks\V2\Internal\Entity\CheckList\Type::Task)->toArray();
+            $parentNode = null;
+            foreach ($list as $i) {
+                if (($i['id'] ?? null) === $parent) {
+                    $parentNode = $i['nodeId'] ?? null;
+                }
+            }
+            foreach ($list as $k => $i) {
+                if (($i['id'] ?? null) === $item) { // дерево сохранения связывается по nodeId
+                    $list[$k]['parentId'] = $parent;
+                    $list[$k]['parentNodeId'] = $parentNode;
+                }
+            }
+            $c->get(\Bitrix\Tasks\V2\Internal\Service\CheckList\CheckListService::class)->save(array_values($list), $taskId, ActingUser::id());
+            $out['moved'] = $item;
+        });
         break;
     case 'file_limit':
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', (string) (int) $args['mb']);
@@ -250,7 +301,7 @@ switch ($action) {
             $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
         }
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
-        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner'] as $t) {
+        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner', 'file_job'] as $t) {
             $s->db->execute('DELETE FROM b_tasksync_' . $t);
         }
         break;
@@ -296,5 +347,7 @@ $out['inbox'] = $db->fetchAll('SELECT SEQ, ENTITY_TYPE, STATUS, RESULT FROM b_ta
 $out['conflicts'] = $db->fetchAll('SELECT ENTITY_TYPE, FIELD, RULE_CODE, LOSER_VALUE FROM b_tasksync_conflict_log ORDER BY ID');
 $out['signals'] = $db->fetchAll('SELECT CODE, LEVEL, MESSAGE FROM b_tasksync_signal ORDER BY ID');
 $out['aliases'] = $db->fetchAll('SELECT LOWER(HEX(ALIAS_GUID)) AS ALIAS, LOWER(HEX(GUID)) AS GUID FROM b_tasksync_guid_alias');
+$out['file_jobs'] = $db->fetchAll('SELECT LOWER(HEX(GUID)) AS GUID, LOCAL_ID, STATUS, ATTEMPTS, LAST_ERROR FROM b_tasksync_file_job ORDER BY ID');
+$out['cursors'] = $db->fetchAll("SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME LIKE 'file_stream%'");
 $out['registry'] = $db->fetchAll("SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE FROM b_tasksync_guid ORDER BY ID");
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";

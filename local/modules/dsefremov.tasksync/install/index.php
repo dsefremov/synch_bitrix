@@ -108,6 +108,8 @@ class dsefremov_tasksync extends CModule
         // файлы (#25): новая версия и переименование синхронизируемого файла
         ['disk', 'onAfterAddVersion', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterAddVersion'],
         ['disk', 'onAfterRenameObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterRenameObject'],
+        // склеенная версия (тот же автор в течение 5 минут) приходит без onAfterAddVersion — ORM-событие файла
+        ['disk', '\\Bitrix\\Disk\\Internals\\File::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onFileUpdate'],
         // вложение задачи сохраняется после OnTaskUpdate
         ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAdd'],
         ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectDelete'],

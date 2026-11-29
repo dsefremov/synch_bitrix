@@ -15,6 +15,9 @@ use Dsefremov\Tasksync\Sync\SyncContext;
 
 /**
  * disk:onAfterAddVersion / onAfterRenameObject (#25): новая версия или имя уже синхронизируемого файла.
+ * Повторная правка тем же автором в течение 5 минут склеивается с последней версией (File::addVersion →
+ * joinVersion) без onAfterAddVersion — поэтому содержимое ловит ещё ORM FileTable::OnAfterUpdate по FILE_ID
+ * (проверено на стендах, ревью этапа 3, п. 13); лишние срабатывания отсекает отпечаток снимка.
  * Файлы, о которых модуль не знает, не трогаем — они попадут в синхронизацию, когда их прикрепят к задаче
  * или сообщению.
  */
@@ -26,6 +29,20 @@ final class DiskEvents
         if (\is_object($version) && method_exists($version, 'getObjectId')) {
             self::record((int) $version->getObjectId());
         }
+    }
+
+    /** ORM \Bitrix\Disk\Internals\File::OnAfterUpdate: сменилось содержимое (FILE_ID) или имя файла */
+    public static function onFileUpdate(mixed $event): void
+    {
+        if (!$event instanceof Event) {
+            return;
+        }
+        $fields = $event->getParameter('fields');
+        if (!\is_array($fields) || (!\array_key_exists('FILE_ID', $fields) && !\array_key_exists('NAME', $fields))) {
+            return;
+        }
+        $primary = $event->getParameter('id');
+        self::record((int) (\is_array($primary) ? ($primary['ID'] ?? 0) : $primary));
     }
 
     public static function onAfterRenameObject(mixed $event): void
