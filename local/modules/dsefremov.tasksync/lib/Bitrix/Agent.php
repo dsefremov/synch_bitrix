@@ -18,7 +18,7 @@ use Dsefremov\Tasksync\Sync\Worker;
  */
 final class Agent
 {
-    public const CALL = '\\Dsefremov\\Tasksync\\Bitrix\\Agent::run();';
+    public const CALL = Install\PortalMigration::AGENT;
 
     public static function run(): string
     {
@@ -27,6 +27,9 @@ final class Agent
             return self::CALL;
         }
         try {
+            foreach (Install\PortalMigration::runIfBehind() as $line) { // обновили файлы модуля — схема догоняет (ADR-023)
+                AddMessage2Log('[tasksync] миграция: ' . $line, Module::ID);
+            }
             $s = ServiceFactory::get();
             Heartbeat::check($s->node);
             if (!Heartbeat::agentShouldRun($s->node)) {

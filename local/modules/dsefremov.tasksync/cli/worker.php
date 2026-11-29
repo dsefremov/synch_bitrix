@@ -35,6 +35,10 @@ if (!$connection->lock('tasksync_worker', 0)) {
     exit(2);
 }
 try {
+    // файлы модуля обновили, схема БД отстала — миграции до синхронизации, без переустановки (ADR-023)
+    foreach (Dsefremov\Tasksync\Bitrix\Install\PortalMigration::runIfBehind() as $line) {
+        echo 'migrate: ', $line, "\n";
+    }
     $s = ServiceFactory::get();
     $worker = new Worker(
         $s->node,

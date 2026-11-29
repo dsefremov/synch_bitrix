@@ -47,11 +47,10 @@ class dsefremov_tasksync extends CModule
             return false;
         }
         ModuleManager::registerModule($this->MODULE_ID);
-        $this->InstallEvents();
-        // воркер синхронизации раз в минуту (агенты стенда выполняет cron); вручную — cli/worker.php
-        CAgent::AddAgent('\\Dsefremov\\Tasksync\\Bitrix\\Agent::run();', $this->MODULE_ID, 'N', 60);
-        // push-сервер обязателен (файлы в чатах задач): нет — предупреждение в админке, установка не блокируется
+        // подписки, агент воркера и номер схемы — те же миграции, что при обновлении (ADR-023)
         \Bitrix\Main\Loader::includeModule($this->MODULE_ID);
+        $this->InstallEvents();
+        // push-сервер обязателен (файлы в чатах задач): нет — предупреждение в админке, установка не блокируется
         \Dsefremov\Tasksync\Bitrix\PushServer::notifyIfMissing($this->MODULE_ID, (string) Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_REQUIRED'));
 
         return true;
@@ -84,46 +83,18 @@ class dsefremov_tasksync extends CModule
 
     public function UnInstallDB(): bool
     {
-        // TODO(админка): выбор «сохранить таблицы» — реестр GUID нельзя терять случайно (в #13–#19 не входит).
+        // Удаление модуля стирает реестр GUID; обновление версии — только миграциями (ADR-023), без переустановки.
         Application::getConnection()->executeSqlBatch(file_get_contents(__DIR__ . '/db/mysql/uninstall.sql'));
 
         return true;
     }
 
-    /** Обработчики модуля tasks (#21–#22); подписки im/disk добавят этапы чата и файлов */
-    /** [модуль, событие, класс-обработчик, метод] */
-    public const EVENTS = [
-        ['tasks', 'OnTaskAdd', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskAdd'],
-        ['tasks', 'OnTaskUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskUpdate'],
-        ['tasks', 'OnTaskDelete', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskDelete'],
-        // восстановление из корзины и активность (чек-листы, чат) приходят только ORM-событием (см. TaskEvents)
-        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onOrmAfterUpdate'],
-        // чек-листы (#23): быстрый путь; удаления — сверкой по ACTIVITY_DATE (TaskEvents) и ночью
-        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterAdd'],
-        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterUpdate'],
-        // чат задачи (#24, ADR-006/007)
-        ['im', 'OnAfterMessagesAdd', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesAdd'],
-        ['im', 'OnAfterMessagesUpdate', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesUpdate'],
-        ['im', 'OnAfterMessagesDelete', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesDelete'],
-        // файлы (#25): новая версия и переименование синхронизируемого файла
-        ['disk', 'onAfterAddVersion', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterAddVersion'],
-        ['disk', 'onAfterRenameObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterRenameObject'],
-        // склеенная версия (тот же автор в течение 5 минут) приходит без onAfterAddVersion — ORM-событие файла
-        ['disk', '\\Bitrix\\Disk\\Internals\\File::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onFileUpdate'],
-        // вложение задачи сохраняется после OnTaskUpdate
-        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAdd'],
-        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectDelete'],
-        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAfterDelete'],
-        // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
-        ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
-    ];
+    /** Подписки модуля: список — Install\Events::LIST (его же сверяют миграции, ADR-023) */
 
+    /** Обновление модуля — не переустановка: cli/migrate.php или воркер догоняют схему сами (ADR-023) */
     public function InstallEvents(): bool
     {
-        $em = \Bitrix\Main\EventManager::getInstance();
-        foreach (self::EVENTS as [$module, $event, $class, $method]) {
-            $em->registerEventHandler($module, $event, $this->MODULE_ID, $class, $method);
-        }
+        \Dsefremov\Tasksync\Bitrix\Install\PortalMigration::run();
 
         return true;
     }
