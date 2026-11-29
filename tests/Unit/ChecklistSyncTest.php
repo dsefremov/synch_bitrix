@@ -112,6 +112,41 @@ final class ChecklistSyncTest extends TestCase
         self::assertNull($this->p->a->tasks->get($this->taskA), 'удаление задачи дошло до A');
     }
 
+    /** Ревью этапа 3, п. 5: перенос пункта в другой чек-лист v1 не переносит, но и не молчит */
+    public function testParentChangeIsDetectedBySignalNotSilentDivergence(): void
+    {
+        $a = $this->p->a->checklists;
+        $root1 = $a->add($this->taskA, 0, self::item('Чек-лист 1', sort: 0));
+        $root2 = $a->add($this->taskA, 0, self::item('Чек-лист 2', sort: 1));
+        $item = $a->add($this->taskA, $root1, self::item('пункт', sort: 2));
+        $this->p->sync();
+        $itemB = (int) $this->p->b->localIdOf($this->p->a->guidOf($item, ChecklistHandler::TYPE));
+
+        $this->p->advance(5);
+        $a->move($item, $root2); // сохранение карточки: только активность задачи → сверка
+        $this->p->sync();
+
+        $onA = $this->p->a->node->signalLog->recent(10, ChecklistHandler::SIGNAL_PARENT_CHANGED);
+        self::assertCount(1, $onA, 'сверка на источнике заметила смену родителя');
+        self::assertStringContainsString('«пункт»', $onA[0]['message']);
+        self::assertStringContainsString('Ограничения v1', $onA[0]['message']);
+        $onB = $this->p->b->node->signalLog->recent(10, ChecklistHandler::SIGNAL_PARENT_CHANGED);
+        self::assertCount(1, $onB, 'получатель тоже сообщает, а не расходится молча');
+        self::assertSame('Чек-лист 1', $this->p->b->checklists->rows[$this->p->b->checklists->rows[$itemB]['PARENT_ID']]['TITLE'], 'v1: родитель на B прежний');
+
+        // повторные сверки и правки того же пункта не плодят сигналы и не зацикливаются
+        $this->p->a->checklistReconciler->reconcile($this->taskA);
+        $this->p->advance(5);
+        $a->update($item, ['TITLE' => 'пункт (правка)']);
+        $this->p->sync();
+        self::assertSame('пункт (правка)', $this->p->b->checklists->rows[$itemB]['TITLE'], 'прочие поля синхронизируются');
+        self::assertCount(1, $this->p->a->node->signalLog->recent(10, ChecklistHandler::SIGNAL_PARENT_CHANGED));
+        self::assertCount(1, $this->p->b->node->signalLog->recent(10, ChecklistHandler::SIGNAL_PARENT_CHANGED));
+        $calls = $this->p->toA->calls + $this->p->toB->calls;
+        $this->p->sync();
+        self::assertSame($calls, $this->p->toA->calls + $this->p->toB->calls, 'без петли');
+    }
+
     /** @return array{TITLE: string, IS_COMPLETE: bool, IS_IMPORTANT: bool, SORT_INDEX: int} */
     private static function item(string $title, int $sort, bool $important = false): array
     {

@@ -97,6 +97,23 @@ final class Node
         }
     }
 
+    /**
+     * Сигнал один раз на ключ (одно и то же расхождение не повторяется при каждой сверке).
+     *
+     * @return bool записан ли сигнал сейчас
+     */
+    public function signalOnce(string $key, string $code, string $message): bool
+    {
+        $name = 'once:' . substr(hash('sha256', $code . '|' . $key), 0, 32);
+        if ($this->cursors->get($name) !== 0) {
+            return false;
+        }
+        $this->cursors->set($name, $this->now());
+        $this->signal($code, $message);
+
+        return true;
+    }
+
     /** Имя курсора узла: applied_seq:b24b и т.п. */
     public static function cursor(string $name, string $node): string
     {

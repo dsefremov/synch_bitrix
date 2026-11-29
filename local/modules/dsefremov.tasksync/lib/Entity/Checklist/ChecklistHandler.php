@@ -13,16 +13,49 @@ use Dsefremov\Tasksync\State\SqlOwnerStore;
 /**
  * Пункты чек-листов (#23, ADR-001). Снимок — задача и родитель по GUID, название, отметка, важность,
  * порядок. Задача и родитель — зависимости. Владелец пункта (задача) — в SqlOwnerStore для сверки удалений.
+ * Перенос пункта в другой чек-лист (смена родителя) в v1 не применяется: получатель оставляет прежнего
+ * родителя и пишет сигнал checklist_parent_changed (README «Ограничения v1»), молча не расходится.
  */
 final class ChecklistHandler implements EntityHandler
 {
     public const TYPE = 'checklist_item';
+    public const SIGNAL_PARENT_CHANGED = 'checklist_parent_changed';
 
+    /**
+     * @param (\Closure(string, string): void)|null $onParentChanged (ключ расхождения, сообщение) → сигнал один раз
+     */
     public function __construct(
         private readonly ChecklistGateway $items,
         private readonly RefResolver $refs,
         private readonly SqlOwnerStore $owners,
+        private readonly ?\Closure $onParentChanged = null,
     ) {}
+
+    /** GUID родительского пункта (null — корень чек-листа) */
+    public function parentGuid(int $localId): ?string
+    {
+        $item = $this->items->get($localId);
+
+        return $item !== null && $item['PARENT_ID'] > 0 ? $this->refs->guidOf(self::TYPE, $item['PARENT_ID']) : null;
+    }
+
+    /** Сообщить о смене родителя, которую v1 не переносит */
+    public function reportParentChange(int $localId, ?string $was, ?string $now, string $where): void
+    {
+        if ($this->onParentChanged === null) {
+            return;
+        }
+        $item = $this->items->get($localId);
+        ($this->onParentChanged)($localId . '|' . ($now ?? 'root') . '|' . $where, sprintf(
+            'пункт чек-листа #%d «%s» (задача #%d): %s сменился родитель (%s → %s); перенос пунктов между чек-листами в v1 не синхронизируется — стенды расходятся в структуре, перенесите пункт вручную на втором стенде (README «Ограничения v1»)',
+            $localId,
+            $item['TITLE'] ?? '?',
+            $item['TASK_ID'] ?? 0,
+            $where,
+            $was ?? 'корень',
+            $now ?? 'корень',
+        ));
+    }
 
     public function type(): string
     {
@@ -79,6 +112,13 @@ final class ChecklistHandler implements EntityHandler
             }
         }
         if ($localId !== null && $this->items->get($localId) !== null) {
+            if (\array_key_exists('PARENT', $fields)) {
+                $incoming = \is_string($fields['PARENT']) ? $fields['PARENT'] : null;
+                $current = $this->parentGuid($localId);
+                if ($incoming !== $current) {
+                    $this->reportParentChange($localId, $current, $incoming, 'на втором стенде');
+                }
+            }
             if ($data !== []) {
                 $this->items->update($localId, $data);
             }

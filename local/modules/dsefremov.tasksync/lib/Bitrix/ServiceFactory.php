@@ -94,7 +94,9 @@ final class ServiceFactory
                 $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(), $taskGateway, $refs, $this->node->owners));
             }
             $checklistGateway = new ChecklistGatewayBitrix();
-            $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners));
+            $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners, function (string $key, string $message): void {
+            $this->node->signalOnce($key, ChecklistHandler::SIGNAL_PARENT_CHANGED, $message);
+        }));
         }
         $this->recorder = new ChangeRecorder($this->node);
         if (isset($checklistGateway)) {

@@ -68,7 +68,9 @@ final class TestNode
         $handlers->register(new GroupHandler($this->groups, $refs));
         $handlers->register(new TaskHandler($this->tasks, $refs));
         $this->checklists = new FakeChecklists();
-        $handlers->register(new ChecklistHandler($this->checklists, $refs, $this->node->owners));
+        $handlers->register(new ChecklistHandler($this->checklists, $refs, $this->node->owners, function (string $key, string $message): void {
+            $this->node->signalOnce($key, ChecklistHandler::SIGNAL_PARENT_CHANGED, $message);
+        }));
         $this->files = new FakeFiles();
         $handlers->register(new FileHandler($this->files, new PeerFileFetcher(
             fn(): PeerClient => $this->peerClient ?? throw new \RuntimeException('нет клиента пира'),
