@@ -40,7 +40,7 @@ final class FakeInventory implements LocalInventory
         $ids = [];
         foreach ($this->n->tasks->rows as $t) {
             foreach (\is_array($t['FILES'] ?? null) ? $t['FILES'] : [] as $id) {
-                $ids[] = (int) $id;
+                $ids[] = \is_numeric($id) ? (int) $id : 0;
             }
         }
         foreach ($this->n->chat->rows as $m) {

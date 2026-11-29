@@ -11,6 +11,7 @@ use Dsefremov\Tasksync\Sync\SyncContext;
 use Dsefremov\Tasksync\Tests\Support\FakeInventory;
 use Dsefremov\Tasksync\Tests\Support\FakeTime;
 use Dsefremov\Tasksync\Tests\Support\FakeUfProbe;
+use Dsefremov\Tasksync\Tests\Support\Report;
 use Dsefremov\Tasksync\Tests\Support\TestNode;
 use PHPUnit\Framework\TestCase;
 
@@ -54,6 +55,22 @@ final class GuidStampTest extends TestCase
         return $out;
     }
 
+    /**
+     * @param array<string, mixed> $report
+     *
+     * @return list<string>
+     */
+    private static function codes(array $report): array
+    {
+        $out = [];
+        foreach (Report::arr($report, 'anomalies') as $a) {
+            self::assertIsArray($a);
+            $out[] = (string) (\is_string($a['code'] ?? null) ? $a['code'] : '');
+        }
+
+        return $out;
+    }
+
     public function testDryRunReportsFullPlanAndWritesNothing(): void
     {
         [$n] = $this->portal();
@@ -61,14 +78,14 @@ final class GuidStampTest extends TestCase
 
         $report = $sync->stamp(true);
 
-        self::assertTrue($report['dry_run']);
-        self::assertSame(2, $report['types']['user']['will_stamp'], 'admin и ivan; бот — пропущен');
-        self::assertSame(1, $report['types']['user']['skipped']);
-        self::assertSame(1, $report['types']['group']['will_stamp']);
-        self::assertSame(1, $report['types']['file']['will_stamp']);
-        self::assertSame(2, $report['types']['task']['will_stamp']);
-        self::assertSame(1, $report['types']['checklist_item']['will_stamp']);
-        self::assertSame(1, $report['types']['chat_message']['will_stamp']);
+        self::assertTrue(Report::get($report, 'dry_run'));
+        self::assertSame(2, Report::get($report, 'types', 'user', 'will_stamp'), 'admin и ivan; бот — пропущен');
+        self::assertSame(1, Report::get($report, 'types', 'user', 'skipped'));
+        self::assertSame(1, Report::get($report, 'types', 'group', 'will_stamp'));
+        self::assertSame(1, Report::get($report, 'types', 'file', 'will_stamp'));
+        self::assertSame(2, Report::get($report, 'types', 'task', 'will_stamp'));
+        self::assertSame(1, Report::get($report, 'types', 'checklist_item', 'will_stamp'));
+        self::assertSame(1, Report::get($report, 'types', 'chat_message', 'will_stamp'));
         foreach (['b_tasksync_guid', 'b_tasksync_stamp_progress', 'b_tasksync_initial_run', 'b_tasksync_outbox', 'b_tasksync_owner'] as $table) {
             self::assertSame(0, self::rows($n, $table), $table . ': пробный прогон ничего не пишет');
         }
@@ -80,14 +97,14 @@ final class GuidStampTest extends TestCase
         $sync = new InitialSync($n->node, new FakeInventory($n));
 
         $first = $sync->stamp();
-        self::assertSame(2, $first['types']['task']['stamped']);
+        self::assertSame(2, Report::get($first, 'types', 'task', 'stamped'));
         self::assertSame(8, self::rows($n, 'b_tasksync_guid'), '2 пользователя, группа, файл, 2 задачи, пункт, сообщение');
         self::assertSame(0, self::rows($n, 'b_tasksync_outbox'), 'простановка не отправляет — это делает export');
         $guids = self::guids($n);
 
         $second = $sync->stamp();
-        self::assertSame(0, $second['types']['task']['stamped']);
-        self::assertSame(2, $second['types']['task']['already']);
+        self::assertSame(0, Report::get($second, 'types', 'task', 'stamped'));
+        self::assertSame(2, Report::get($second, 'types', 'task', 'already'));
         self::assertSame($guids, self::guids($n), 'повтор не меняет GUID');
         self::assertSame(2, self::rows($n, 'b_tasksync_initial_run'), 'отчёт каждого запуска сохранён');
         self::assertSame(1, (int) ($n->db->fetchOne("SELECT COUNT(*) AS C FROM b_tasksync_stamp_progress WHERE PHASE = 'stamp' AND ENTITY_TYPE = 'task' AND DONE = 1")['C'] ?? 0));
@@ -105,9 +122,9 @@ final class GuidStampTest extends TestCase
 
         $rest = $sync->stamp();
         self::assertSame(8, self::rows($n, 'b_tasksync_guid'), 'продолжение с чекпоинта — без дублей');
-        self::assertSame(0, $rest['types']['user']['stamped'], 'пользователи уже проставлены');
-        self::assertSame(1, $rest['types']['file']['stamped']);
-        self::assertSame(['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0], $rest['types']['group'], 'группы — с чекпоинта, после ID 1');
+        self::assertSame(0, Report::get($rest, 'types', 'user', 'stamped'), 'пользователи уже проставлены');
+        self::assertSame(1, Report::get($rest, 'types', 'file', 'stamped'));
+        self::assertSame(['seen' => 0, 'already' => 0, 'stamped' => 0, 'will_stamp' => 0, 'skipped' => 0, 'pending_match' => 0], Report::get($rest, 'types', 'group'), 'группы — с чекпоинта, после ID 1');
     }
 
     public function testAnomaliesAreReported(): void
@@ -120,7 +137,7 @@ final class GuidStampTest extends TestCase
 
         $report = $sync->stamp(true);
 
-        $codes = array_map(static fn(array $a): string => $a['code'], $report['anomalies']);
+        $codes = self::codes($report);
         self::assertContains('empty_title', $codes);
         self::assertContains('registry_orphan', $codes);
         self::assertContains('uf_field_present', $codes);
@@ -128,9 +145,9 @@ final class GuidStampTest extends TestCase
         self::assertNotContains('uf_differs', $codes, 'в пробном прогоне GUID ещё нет — сравнивать не с чем');
 
         $sync->stamp();
-        $codes = array_map(static fn(array $a): string => $a['code'], $sync->stamp()['anomalies']);
+        $codes = self::codes($sync->stamp());
         self::assertContains('uf_differs', $codes, 'UF_SYNC_UID не совпадает с реестром');
-        self::assertSame(0, \count(array_filter($n->tasks->rows, static fn(array $t): bool => isset($t['UF']['UF_SYNC_UID']))), 'UF_SYNC_UID не пишется (ADR-004)');
+        self::assertSame(0, \count(array_filter($n->tasks->rows, static fn(array $t): bool => \is_array($t['UF'] ?? null) && isset($t['UF']['UF_SYNC_UID']))), 'UF_SYNC_UID не пишется (ADR-004)');
     }
 
     public function testSecondaryStandRefusesToStampBeforeMatch(): void
@@ -138,7 +155,7 @@ final class GuidStampTest extends TestCase
         [$n] = $this->portal('b24b');
         $sync = new InitialSync($n->node, new FakeInventory($n));
 
-        self::assertSame(2, $sync->stamp(true)['types']['task']['will_stamp'], 'пробный прогон можно');
+        self::assertSame(2, Report::get($sync->stamp(true), 'types', 'task', 'will_stamp'), 'пробный прогон можно');
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('сначала сопоставление');
         $sync->stamp();
@@ -152,11 +169,11 @@ final class GuidStampTest extends TestCase
         $sync->stamp();
 
         $first = $sync->export();
-        self::assertSame([ChangeRecorder::RECORDED => 2], $first['types']['task']);
+        self::assertSame([ChangeRecorder::RECORDED => 2], Report::get($first, 'types', 'task'));
         self::assertSame(8, self::rows($n, 'b_tasksync_outbox'));
 
         $second = $sync->export();
-        self::assertSame(['already' => 2], $second['types']['task'], 'повтор ничего не записывает');
+        self::assertSame(['already' => 2], Report::get($second, 'types', 'task'), 'повтор ничего не записывает');
         self::assertSame(8, self::rows($n, 'b_tasksync_outbox'), 'без новых записей outbox');
         self::assertTrue(InitialSync::held($n->node), 'пауза до baseline');
     }

@@ -10,6 +10,7 @@ use Dsefremov\Tasksync\Conflict\SqlConflictLog;
 use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
 use Dsefremov\Tasksync\Entity\EntityHandler;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
@@ -25,8 +26,8 @@ use Dsefremov\Tasksync\Transport\PeerClient;
 /**
  * Сопоставление стенда 2 с выгрузкой стенда 1 (#27, ARCH 3.12.6, ADR-024).
  *
- * Правила по типам: пользователи, группы, файлы — правила обработчика (XML_ID → email → логин; имя группы;
- * SHA256 + размер); задачи — нормализованное название + автор + группа + родитель, дата создания ±60 с;
+ * Правила по типам: пользователи и группы — правила обработчика (XML_ID → email → логин; имя группы);
+ * файлы — SHA256 + размер (одинаковые взаимозаменяемы — по порядку); задачи — нормализованное название + автор + группа + родитель, дата создания ±60 с;
  * пункты чек-листа — задача + родитель + название, одинаковые — по порядку SORT_INDEX; сообщения чата —
  * задача + автор + хеш текста, дата ±60 с. Пара 1:1 связывается: элемент стенда 2 получает GUID стенда 1
  * (свой GUID, если был, становится псевдонимом — механизм ADR-017). Больше одного кандидата или кандидат
@@ -91,6 +92,10 @@ final class Matcher
                 $decided = $decision !== null && $decision['status'] === SqlInitialStore::LINK;
                 if ($decision !== null && !$decided) {
                     continue; // открыта, отложена или «разные» — не связываем автоматически
+                }
+                if ($decided) {
+                    $chosen = $decision['decision_local_id'] ?? 0;
+                    $ids = isset($pool[$chosen]) ? [$chosen] : []; // решение оператора (resolve link)
                 }
                 if (\count($ids) !== 1 || (!$decided && \count($claims[$ids[0]]) !== 1)) {
                     continue;
@@ -173,7 +178,7 @@ final class Matcher
     private function candidates(string $type, EntityHandler $handler, array $pending, array $pool): array
     {
         $out = [];
-        if ($handler instanceof MatchingHandler) {
+        if ($handler instanceof MatchingHandler && $type !== FileHandler::TYPE) {
             foreach ($pending as $guid => $item) {
                 $out[$guid] = array_values(array_filter($handler->match($item['fields']), static fn(int $id): bool => isset($pool[$id])));
             }
@@ -190,8 +195,8 @@ final class Matcher
             $extra = $handler instanceof TaskHandler ? ['CREATED_DATE' => $handler->createdDate($id)] : [];
             $index[self::key($type, $snapshot)][] = ['id' => $id, 'date' => self::date($type, $snapshot, $extra), 'sort' => (int) (\is_numeric($snapshot['SORT_INDEX'] ?? null) ? $snapshot['SORT_INDEX'] : 0)];
         }
-        if ($type === ChecklistHandler::TYPE) {
-            // одинаковые пункты (задача + родитель + название) — по порядку
+        if ($type === ChecklistHandler::TYPE || $type === FileHandler::TYPE) {
+            // одинаковые пункты (задача + родитель + название) — по порядку; одинаковые файлы взаимозаменяемы
             $groups = [];
             foreach ($pending as $guid => $item) {
                 $groups[self::key($type, $item['fields'])][] = ['guid' => $guid, 'sort' => (int) (\is_numeric($item['fields']['SORT_INDEX'] ?? null) ? $item['fields']['SORT_INDEX'] : 0)];
@@ -228,6 +233,7 @@ final class Matcher
             TaskHandler::TYPE => [self::norm($fields['TITLE'] ?? ''), $fields['CREATED_BY'] ?? '', $fields['GROUP_ID'] ?? '', $fields['PARENT_ID'] ?? ''],
             ChecklistHandler::TYPE => [$fields['TASK'] ?? '', $fields['PARENT'] ?? '', self::norm($fields['TITLE'] ?? '')],
             ChatMessageHandler::TYPE => [$fields['TASK'] ?? '', $fields['AUTHOR'] ?? '', hash('sha256', self::norm($fields['MESSAGE'] ?? ''))],
+            FileHandler::TYPE => [$fields['SHA256'] ?? '', $fields['SIZE'] ?? ''],
             default => [json_encode($fields)],
         };
 
