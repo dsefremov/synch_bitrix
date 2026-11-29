@@ -21,14 +21,15 @@ final class Migrator
 {
     public const CURSOR = 'schema_version';
 
-    /** Номер схемы → версия модуля. 1 — этап 2 (develop ec78fc1); 2 — этап 3 (#20–#25, ревью) */
-    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0'];
+    /** Номер схемы → версия модуля. 1 — этап 2 (develop ec78fc1); 2 — этап 3 (#20–#25, ревью); 3 — этап 4 (#26–#27) */
+    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0', 3 => '0.3.0'];
 
-    public const SCHEMA = 2;
+    public const SCHEMA = 3;
 
     /** @var array<int, string> что меняет версия (для журнала; DDL — в install.sql) */
     public const NOTES = [
         2 => 'этап 3: outbox.ACTOR_ID/WAITING_SINCE, signal.LEVEL, b_tasksync_set_state, b_tasksync_owner, b_tasksync_file_job; подписки tasks/im/disk/main, в т. ч. Disk File::OnAfterUpdate',
+        3 => 'этап 4: b_tasksync_stamp_progress, b_tasksync_match_candidate, b_tasksync_initial_run (первичная выгрузка)',
     ];
 
     /** @var list<string> */

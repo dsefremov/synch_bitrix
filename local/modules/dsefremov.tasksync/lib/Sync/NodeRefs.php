@@ -26,6 +26,13 @@ final class NodeRefs implements RefResolver
         if ($record !== null) {
             return $record->guid;
         }
+        if (SyncContext::refsReadOnly()) {
+            return self::localRef($entityType, $localId); // сопоставление: без GUID, ссылка «только этого стенда»
+        }
+        if ($this->node->initial->isPending($entityType, $localId)) {
+            // кандидат нерешённой пары первичной выгрузки: GUID не выдаётся, зависящие ждут решения (ARCH 3.12.6)
+            throw new PendingMatchException(sprintf('%s #%d ждёт решения по неоднозначной паре первичной выгрузки', $entityType, $localId));
+        }
         $handler = $this->node->handlers->get($entityType);
         if ($handler->snapshot($localId) === null) {
             return null; // системный пользователь и т. п. — не синхронизируется
@@ -43,6 +50,12 @@ final class NodeRefs implements RefResolver
         $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $this->node->now());
 
         return $record->guid;
+    }
+
+    /** Ссылка на локальный элемент без GUID (только при сопоставлении): с GUID пира не совпадёт никогда */
+    public static function localRef(string $entityType, int $localId): string
+    {
+        return 'local:' . $entityType . ':' . $localId;
     }
 
     public function localIdOf(string $guid): ?int

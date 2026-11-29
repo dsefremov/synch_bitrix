@@ -19,6 +19,7 @@ final class ChangeRecorder
     public const SUPPRESSED = 'suppressed';
     public const ECHO = 'echo';
     public const IGNORED = 'ignored';
+    public const PENDING_MATCH = 'pending_match';
 
     public function __construct(private readonly Node $node) {}
 
@@ -33,7 +34,24 @@ final class ChangeRecorder
         }
         $handler = $this->node->handlers->get($entityType);
         $now = $this->node->now();
+        if ($op !== Envelope::OP_DELETE && $this->node->registry->findByLocal($entityType, $localId) === null && $this->node->initial->isPending($entityType, $localId)) {
+            return self::PENDING_MATCH; // кандидат нерешённой пары: не получает GUID и не отправляется (ARCH 3.12.6)
+        }
+        try {
+            return $this->record($entityType, $localId, $op, $handler, $now, $actorId);
+        } catch (PendingMatchException $e) {
+            // ссылается на кандидата нерешённой пары: изменение отложено до решения (cli/initial.php resolve)
+            $record = $this->node->registry->findByLocal($entityType, $localId);
+            if ($record !== null) {
+                $this->node->dirty->add($record->guid, $entityType, self::PENDING_MATCH, $now);
+            }
 
+            return self::PENDING_MATCH;
+        }
+    }
+
+    private function record(string $entityType, int $localId, string $op, \Dsefremov\Tasksync\Entity\EntityHandler $handler, int $now, ?int $actorId): string
+    {
         return $this->node->db->transaction(function () use ($entityType, $localId, $op, $handler, $now, $actorId): string {
             if ($op === Envelope::OP_DELETE) {
                 $record = $this->node->registry->findByLocal($entityType, $localId);

@@ -48,6 +48,7 @@ final class EndpointTest extends TestCase
         $body = match ($action) {
             'receive' => (string) json_encode(['envelopes' => [$env->toArray()]]),
             'hello' => (string) json_encode(['node' => 'b24a', 'primary_node' => 'b24a', 'applied_seq' => 5, 'max_seq' => 9, 'restore_epoch' => 1]),
+            'inventory' => (string) json_encode(['type' => 'user', 'after' => '', 'limit' => 10]),
             default => '',
         };
         $now = intdiv($time->ms, 1000);
@@ -146,7 +147,7 @@ final class EndpointTest extends TestCase
         sort($routes);
         self::assertSame($routes, $actions, 'действия контроллера = Endpoint::ROUTES');
         sort($publicMethods);
-        self::assertSame(['capabilitiesAction', 'configureActions', 'fileAction', 'helloAction', 'receiveAction'], $publicMethods);
+        self::assertSame(['capabilitiesAction', 'configureActions', 'fileAction', 'helloAction', 'inventoryAction', 'readyAction', 'receiveAction'], $publicMethods);
         self::assertStringContainsString('Endpoint::ROUTES);', $source, 'configureActions из ROUTES');
         self::assertStringNotContainsString('->verify(', $source, 'своей проверки подписи в контроллере нет');
 

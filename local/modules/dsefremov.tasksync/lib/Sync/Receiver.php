@@ -209,6 +209,13 @@ final class Receiver
                 $unavailable = $unavailable || \in_array($this->node->inbox->latestStatusForGuid($dep), [SqlInbox::WAITING_DEP, SqlInbox::FAILED], true);
             }
         }
+        if ($e->op === Envelope::OP_UPSERT && $this->node->registry->findByGuid($e->guid) === null) {
+            $pair = $this->node->initial->candidate($e->entityType, $e->guid);
+            if ($pair !== null && \in_array($pair['status'], [\Dsefremov\Tasksync\Initial\SqlInitialStore::OPEN, \Dsefremov\Tasksync\Initial\SqlInitialStore::DEFER, \Dsefremov\Tasksync\Initial\SqlInitialStore::LINK], true)) {
+                // неоднозначная пара первичной выгрузки (ARCH 3.12.6): не создавать дубль, ждать решения
+                return ['status' => SqlInbox::WAITING_DEP, 'waiting_for' => [$e->guid], 'error' => 'неоднозначная пара первичной выгрузки ждёт решения'];
+            }
+        }
         if ($missing !== []) {
             return $unavailable
                 ? ['status' => SqlInbox::WAITING_DEP, 'waiting_for' => $missing, 'error' => 'зависимость ' . implode(', ', $missing) . ' здесь сейчас не создать']

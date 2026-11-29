@@ -82,6 +82,7 @@ final class ClassicTaskGateway implements TaskGateway
         foreach (self::DATES as $f) {
             $out[$f] = self::toIso($d[$f] ?? null);
         }
+        $out['CREATED_DATE'] = self::toIso($d['CREATED_DATE'] ?? null); // сопоставление первичной выгрузки (#27)
         foreach ($this->ufMeta($id) as $code => $meta) {
             $v = $meta['VALUE'] ?? null;
             $out['UF'][$code] = $meta['MULTIPLE'] === 'Y' ? array_values((array) ($v ?? [])) : $v;

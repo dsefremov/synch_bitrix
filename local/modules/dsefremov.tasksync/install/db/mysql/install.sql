@@ -190,3 +190,44 @@ CREATE TABLE IF NOT EXISTS b_tasksync_file_job (
     UNIQUE KEY ux_tasksync_file_job_guid (GUID),
     KEY ix_tasksync_file_job_due (STATUS, NEXT_AT)
 );
+
+-- Первичная выгрузка (#26–#27, ADR-024). Чекпоинты фаз: простановка GUID (stamp), выгрузка (export),
+-- сопоставление (match) — по типам сущностей; LAST_ID — последний обработанный локальный ID (stamp).
+CREATE TABLE IF NOT EXISTS b_tasksync_stamp_progress (
+    PHASE VARCHAR(16) NOT NULL,
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    LAST_ID BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    DONE TINYINT NOT NULL DEFAULT 0,
+    UPDATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (PHASE, ENTITY_TYPE)
+);
+
+-- Неоднозначные пары первичной выгрузки (ARCH 3.12.6): элемент стенда 1 (PEER_GUID) и несколько кандидатов
+-- этого стенда (CANDIDATES — локальные ID). Пока STATUS=open, кандидаты не получают GUID и не отправляются.
+-- Решение администратора (link — DECISION_LOCAL_ID; distinct; defer) хранится тут же и повторяется прогонами.
+CREATE TABLE IF NOT EXISTS b_tasksync_match_candidate (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    PEER_GUID BINARY(16) NOT NULL,
+    CANDIDATES TEXT NOT NULL,
+    REASON VARCHAR(255) NOT NULL,
+    STATUS VARCHAR(16) NOT NULL,
+    DECISION_LOCAL_ID BIGINT UNSIGNED NULL,
+    CREATED_AT INT UNSIGNED NOT NULL,
+    UPDATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (ID),
+    UNIQUE KEY ux_tasksync_match_peer (ENTITY_TYPE, PEER_GUID),
+    KEY ix_tasksync_match_status (STATUS)
+);
+
+-- Прогоны первичной выгрузки: фаза (stamp, export, match, baseline), dry-run, отчёт JSON (счётчики, аномалии)
+CREATE TABLE IF NOT EXISTS b_tasksync_initial_run (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    PHASE VARCHAR(16) NOT NULL,
+    DRY_RUN TINYINT NOT NULL DEFAULT 0,
+    REPORT MEDIUMTEXT NOT NULL,
+    STARTED_AT INT UNSIGNED NOT NULL,
+    FINISHED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (ID),
+    KEY ix_tasksync_initial_run_phase (PHASE, ID)
+);

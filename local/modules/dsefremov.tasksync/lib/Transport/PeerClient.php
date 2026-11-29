@@ -6,7 +6,7 @@ namespace Dsefremov\Tasksync\Transport;
 
 interface PeerClient
 {
-    /** @param 'receive'|'hello'|'capabilities' $action */
+    /** @param 'receive'|'hello'|'capabilities'|'inventory'|'ready' $action */
     public function call(string $action, ?string $body): PeerResponse;
 
     /**

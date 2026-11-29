@@ -12,7 +12,7 @@ namespace Dsefremov\Tasksync\Entity\Task;
  * Запись задачи:
  *   TITLE, DESCRIPTION: string; PRIORITY, STATUS: int; DEADLINE, START_DATE_PLAN, END_DATE_PLAN: ?string;
  *   CREATED_BY, RESPONSIBLE_ID, GROUP_ID, PARENT_ID: int (0 — нет); ACCOMPLICES, AUDITORS: list<int>;
- *   TAGS: list<string>; UF: array<string, mixed>
+ *   TAGS: list<string>; UF: array<string, mixed>; CREATED_DATE: ?string (только чтение — сопоставление #27)
  */
 interface TaskGateway
 {
