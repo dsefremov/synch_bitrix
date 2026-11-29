@@ -46,9 +46,12 @@ GT=$(newtask $A "{\"title\":\"TS: DEP-исполнитель потерян\",\"
 work $A >/dev/null || true
 t $A dead '{"type":"user"}' | q "('dead (user)', d['dead'])"
 up
-echo "пауза 37 с: повтор задачи после backoff"; sleep 37
-work $A >/dev/null || true
-work $B >/dev/null || true
+echo "пауза 37 с: повтор задачи после backoff (30 с ±20 %)"; sleep 37
+for i in $(seq 12); do
+    work $A >/dev/null || true; work $B >/dev/null || true
+    [ "$(t $B state | q "any(x['GUID']==sys.argv[2] for x in d['inbox_parked'])" "$GT")" = "True" ] && break
+    sleep 5
+done
 ok "$B: задача ждёт зависимость (parked)" $B "any(x['GUID']==sys.argv[2] for x in d['inbox_parked'])" "$GT"
 ok "$B: задачи ещё нет" $B "not any(x['TITLE']=='TS: DEP-исполнитель потерян' for x in d['tasks'])"
 ok "$B: запроса ещё не было (меньше минуты ожидания)" $B "not any(x['CODE']=='dependency_requested' for x in d['signals'])"
@@ -58,7 +61,12 @@ echo "пауза 62 с"; sleep 62
 OUT=$(work $B 2>&1 || true); echo "$OUT" | grep -E 'signal|request' || true
 ok "$B: сигнал dependency_requested «дольше 1 мин»" $B "any(x['CODE']=='dependency_requested' and 'дольше 1 мин' in x['MESSAGE'] for x in d['signals'])"
 ok "$A: пользователь в «грязных» (requested)" $A "any(x['ENTITY_TYPE']=='user' and x['REASON']=='requested' for x in d['dirty'])"
-for _ in 1 2 3; do work $A >/dev/null || true; work $B >/dev/null || true; done
+# задача отправлена раньше пользователя (меньший seq) и снова parked — повтор после паузы backoff (до 2 мин)
+for i in $(seq 24); do
+    work $A >/dev/null || true; work $B >/dev/null || true
+    [ "$(t $B state | q "any(x['TITLE']=='TS: DEP-исполнитель потерян' for x in d['tasks'])")" = "True" ] && { echo "доехала за $((i*5)) с"; break; }
+    sleep 5
+done
 ok "$B: задача применена после дозагрузки пользователя" $B "any(x['TITLE']=='TS: DEP-исполнитель потерян' for x in d['tasks'])"
 ok "$B: исполнитель — пришедший пользователь" $B "any(x['TITLE']=='TS: DEP-исполнитель потерян' and x['RESPONSIBLE']==sys.argv[2] for x in d['tasks'])" "$LOGIN"
 ok "$B: parked не осталось" $B "not d['inbox_parked']"

@@ -66,6 +66,20 @@ final class Receiver
             }
             $results[] = $this->receiveOne($raw);
         }
+        // зависимость пришла в той же пачке позже ждущего её события (догонка ставит её с бо́льшим SEQ):
+        // повторить parked сразу, а не через паузу отправителя; пока есть продвижение
+        do {
+            $progress = false;
+            foreach ($results as $i => $r) {
+                if (($r['status'] ?? null) === SqlInbox::PARKED && \is_array($envelopes[$i] ?? null)) {
+                    $again = $this->receiveOne($envelopes[$i]);
+                    if (($again['status'] ?? null) !== SqlInbox::PARKED) {
+                        $results[$i] = $again;
+                        $progress = true;
+                    }
+                }
+            }
+        } while ($progress);
 
         return [
             'node' => $this->node->nodeId,

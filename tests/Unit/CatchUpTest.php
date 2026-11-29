@@ -226,6 +226,28 @@ final class CatchUpTest extends TestCase
         self::assertSame(SqlInbox::APPLIED, $p->b->node->inbox->latestStatusForGuid($taskGuid));
     }
 
+    public function testDependencyLaterInSameBatchIsAppliedWithoutWaitingForSenderBackoff(): void
+    {
+        $p = new Pair();
+        $u = $p->a->users->add('ts_late', 'late@corp.test');
+        $taskGuid = $p->a->guidOf($p->a->tasks->add(['TITLE' => 'зависимость позже в пачке', 'RESPONSIBLE_ID' => $u]), 'task');
+        $p->toB->down = true;
+        $p->workerA->runOnce(); // конверты заморожены (SEQ), доставка не удалась
+        $p->toB->down = false;
+        $rows = $p->a->db->fetchAll('SELECT ENTITY_TYPE, PAYLOAD FROM b_tasksync_outbox WHERE PAYLOAD IS NOT NULL ORDER BY ID');
+        // задача — раньше своего исполнителя (как после догонки: снимок пользователя получил бо́льший SEQ)
+        usort($rows, static fn(array $x, array $y): int => ($y['ENTITY_TYPE'] === 'task') <=> ($x['ENTITY_TYPE'] === 'task'));
+        self::assertSame('task', $rows[0]['ENTITY_TYPE']);
+        $body = '{"envelopes":[' . implode(',', array_map(static fn(array $r): string => (string) $r['PAYLOAD'], $rows)) . ']}';
+        $data = $p->toB->call('receive', $body)->json();
+        $statuses = array_map(static fn(mixed $r): mixed => \is_array($r) ? ($r['status'] ?? null) : null, \is_array($data['results'] ?? null) ? $data['results'] : []);
+
+        self::assertSame(array_fill(0, \count($rows), SqlInbox::APPLIED), $statuses, 'parked повторён в той же пачке, когда пришла зависимость');
+        $idB = $p->b->localIdOf($taskGuid);
+        self::assertNotNull($idB);
+        self::assertSame($p->b->localIdOf($p->a->guidOf($u, 'user')), $p->b->tasks->get((int) $idB)['RESPONSIBLE_ID'] ?? null);
+    }
+
     public function testDependencyRequestTimeoutIsConfigurable(): void
     {
         $p = new Pair();
