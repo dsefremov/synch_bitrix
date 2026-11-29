@@ -72,6 +72,12 @@ final class ServiceFactory
 
         $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
         $this->node->actAs = ActingUser::run(...);
+        // срок хранения и лимит outbox (#28, ARCH 3.13.3): опции outbox_retention_days, outbox_max_rows, outbox_max_mb
+        $this->node->limits = new \Dsefremov\Tasksync\Queue\OutboxLimits(
+            max(1, (int) Option::get(Module::ID, 'outbox_retention_days', '14')) * 86400,
+            max(10, (int) Option::get(Module::ID, 'outbox_max_rows', '100000')),
+            max(1, (int) Option::get(Module::ID, 'outbox_max_mb', '500')) * 1024 * 1024,
+        );
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };

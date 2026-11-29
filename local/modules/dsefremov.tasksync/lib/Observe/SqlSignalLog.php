@@ -16,6 +16,12 @@ final class SqlSignalLog
     public const RESTORE_EPOCH = 'restore_epoch_changed';
     public const HEARTBEAT_MISSING = 'worker_heartbeat_missing';
     public const OUTBOX_DEAD = 'outbox_dead';
+    /** outbox на 80 % срока хранения или лимита (#28, ARCH 3.13.3) */
+    public const OUTBOX_NEAR_LIMIT = 'outbox_near_limit';
+    /** записи outbox сверх срока/лимита переведены на уровень 1 (список «грязных» GUID) */
+    public const OUTBOX_OVERFLOW = 'outbox_overflow';
+    /** получатель запросил у пира зависимость, которой ждёт дольше 10 минут (ARCH 3.13.4) */
+    public const DEPENDENCY_REQUESTED = 'dependency_requested';
     public const GAP_RECEIVED = 'gap_received';
     public const PRIMARY_MISMATCH = 'primary_node_mismatch';
     public const WAITING_DEP = 'waiting_dep';

@@ -64,6 +64,11 @@ final class Api extends Controller
         return $this->dispatch('ready');
     }
 
+    public function requestAction(): HttpResponse
+    {
+        return $this->dispatch('request');
+    }
+
     /** Общая для всех действий процедура: проверка подписи и работа — внутри Endpoint::handle */
     private function dispatch(string $action): HttpResponse
     {

@@ -77,6 +77,20 @@ final class Worker
             $this->helloIfDue(); // раз в минуту: водяные знаки и deps_epoch пира (ADR-019)
         }
         $this->node->outbox->releaseStuck($now - self::STUCK_SECONDS, $now);
+        // срок хранения и лимит outbox: сверх — уровень 1 (#28); пир на связи — дозагрузка по «грязным» GUID
+        $retention = (new \Dsefremov\Tasksync\Queue\Retention($this->node))->run();
+        if ($retention['trimmed'] > 0) {
+            $this->log[] = sprintf('outbox: %d записей переведены на уровень 1 (список «грязных» GUID)', $retention['trimmed']);
+        }
+        $caught = (new CatchUp($this->node))->run();
+        if ($caught > 0) {
+            $this->log[] = sprintf('уровень 1: текущее состояние %d сущностей поставлено в outbox', $caught);
+        }
+        // получатель: событие ждёт зависимость дольше 10 минут — запросить её у пира (ARCH 3.13.4)
+        $requested = (new DependencyRequests($this->node, $this->client))->run();
+        if ($requested > 0) {
+            $this->log[] = sprintf('запрошено у пира недостающих зависимостей: %d', $requested);
+        }
         foreach ($this->node->outbox->expireWaiting($now) as $expired) {
             ++$stats['dead'];
             $this->node->dirty->add($expired->guid, $expired->entityType, SqlDirtyList::REASON_DEAD, $now);
