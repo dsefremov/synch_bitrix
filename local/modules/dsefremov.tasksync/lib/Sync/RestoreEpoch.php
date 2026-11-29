@@ -80,16 +80,19 @@ final class RestoreEpoch
         if ($marker === null) {
             return;
         }
+        // эпохи в БД не было — таблицы модуля пусты (установка, сброс): новый старт, метка переписывается.
+        // Восстановленная из бэкапа БД 0.4.0+ несёт свою эпоху.
+        $fresh = $node->cursors->get(self::CURSOR) === 0;
         $epoch = self::ensure($node);
         $outSeq = $node->cursors->get('out_seq');
         $seen = $marker->read();
-        if ($seen !== null && ($seen['epoch'] !== $epoch || $seen['out_seq'] > $outSeq)) {
+        if (!$fresh && $seen !== null && ($seen['epoch'] !== $epoch || $seen['out_seq'] > $outSeq)) {
             $node->signal(SqlSignalLog::RESTORE_DETECTED, sprintf('БД %s восстановлена из бэкапа: эпоха %d, out_seq %d, а по метке вне БД — эпоха %d, out_seq %d; изменения после бэкапа на этом стенде утеряны', $node->nodeId, $epoch, $outSeq, $seen['epoch'], $seen['out_seq']));
             self::reset($node, 'восстановление БД из бэкапа');
 
             return;
         }
-        if ($seen === null || $seen['out_seq'] !== $outSeq) {
+        if ($fresh || $seen === null || $seen['epoch'] !== $epoch || $seen['out_seq'] !== $outSeq) {
             $marker->write(['epoch' => $epoch, 'out_seq' => $outSeq]);
         }
     }

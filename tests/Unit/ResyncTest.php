@@ -223,4 +223,24 @@ final class ResyncTest extends TestCase
         $p->sync();
         self::assertCount(2, $p->a->notes->all());
     }
+
+    public function testWipedModuleTablesWithStaleMarkerAreAFreshStartNotARestore(): void
+    {
+        $p = new Pair();
+        $marker = new ArrayEpochMarker();
+        $p->b->node->epochMarker = $marker;
+        $p->b->notes->add('x');
+        $p->sync();
+        self::assertNotNull($marker->data);
+        // сброс обоих тестовых стендов: таблицы модуля очищены, метка B вне БД осталась
+        foreach (['b_tasksync_cursor', 'b_tasksync_inbox', 'b_tasksync_outbox'] as $t) {
+            $p->a->db->execute('DELETE FROM ' . $t);
+            $p->b->db->execute('DELETE FROM ' . $t);
+        }
+        $p->advance(61);
+        $p->workerB->runOnce();
+        self::assertFalse(RestoreEpoch::required($p->b->node), 'эпохи в БД не было — это новый старт, а не восстановление');
+        self::assertCount(0, $p->b->node->signalLog->recent(10, SqlSignalLog::RESTORE_DETECTED));
+        self::assertSame($p->b->node->cursors->get(RestoreEpoch::CURSOR), $marker->read()['epoch'] ?? null, 'метка переписана под новую эпоху');
+    }
 }
