@@ -44,6 +44,9 @@ file_put_contents($_SERVER['DOCUMENT_ROOT'] . '/bitrix/php_interface/cron_events
     define('BX_CRONTAB_SUPPORT', true);
     define('BX_CRONTAB', true);
     \Bitrix\Main\Mail\EventManager::checkEvents();
+    // фоновые задания хита (счётчики задач CounterService::proceedEvents после агентов просрочки и т. п.) — как
+    // в конце штатного cron_events.php; без этого счётчики «просрочено» не пересчитывались (приёмка #33–34)
+    \CMain::FinalActions();
 
     PHP);
 echo "$name: server_name={$name}.test, update_autocheck=off, agents on cron\n";

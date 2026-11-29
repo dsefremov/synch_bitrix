@@ -35,6 +35,7 @@
 //   im_since {"since":ID} — сообщения im после ID: колокольчик (кому, от кого, событие, текст) и чаты задач (задача, автор,
 //          системное ли, метка модуля); "max_id" — последний ID (метка для следующего шага)
 //   counters {"logins":[..]} — счётчики задач пользователей (b_tasks_scorer: просроченные и прочие ненулевые)
+//   agents_expired — агенты просрочки ядра (Counter\Agent::expired/expiredSoon) по GUID задач
 //   outbox_replay {"guid":..} — только стенды: последнюю отправленную запись GUID снова в pending (повтор того же конверта)
 //   user_add {"admin":true} — в группе администраторов (может править любую задачу)
 //   user_add: пароль из STUB_SECRET (окружение, см. tasks.sh), иначе случайный
@@ -244,6 +245,14 @@ switch ($action) {
         foreach ((array) ($args['logins'] ?? []) as $l) {
             $rows = \Bitrix\Main\Application::getConnection()->query('SELECT TYPE, SUM(VALUE) AS V FROM b_tasks_scorer WHERE USER_ID = ' . $userId((string) $l) . " AND VALUE > 0 AND TYPE NOT LIKE 'flag%' GROUP BY TYPE ORDER BY TYPE")->fetchAll();
             $out['counters'][$l] = array_column($rows, 'V', 'TYPE');
+        }
+        break;
+    case 'agents_expired':
+        $out['agents'] = [];
+        foreach (\Bitrix\Main\Application::getConnection()->query("SELECT NAME FROM b_agent WHERE MODULE_ID = 'tasks' AND NAME LIKE '%Counter%Agent::expired%'")->fetchAll() as $a) {
+            if (preg_match('/::(expired|expiredSoon)\((\d+)\);/', (string) $a['NAME'], $m) && ($g = $s->node->registry->findByLocal('task', (int) $m[2])?->guid) !== null) {
+                $out['agents'][$g] = $m[1];
+            }
         }
         break;
     case 'outbox_replay':
