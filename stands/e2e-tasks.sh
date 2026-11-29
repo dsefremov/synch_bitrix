@@ -31,6 +31,10 @@ done
 trap './cron.sh $A $B >/dev/null; t $B limit "{\"value\":100}" >/dev/null' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']), d['bin'], [u['LOGIN'] for u in d['users']])"; done
 work $A --hello >/dev/null; work $B --hello >/dev/null
+for s in $A $B; do  # регрессия этапа 4: Logout в ActingUser удваивал обработчики onRegenerateSessionId — приём пачки зависал
+    P=$(t $s acting_probe); echo "acting_probe $s: $P"
+    if [ "$(echo "$P" | q "d['after'] <= d['before'] + 2 and d['current'] == 0")" = "True" ]; then echo "OK: $s: смена пользователя без роста обработчиков сессии"; else echo "FAIL: $s: обработчики сессии растут"; FAILS=$((FAILS+1)); fi
+done
 
 step "1a. ADR-017: admin есть на обоих стендах, оба поставили задачи до первой синхронизации"
 GA0=$(t $A task_add '{"title":"TS: задача A до синхронизации"}' | q "d['guid']")

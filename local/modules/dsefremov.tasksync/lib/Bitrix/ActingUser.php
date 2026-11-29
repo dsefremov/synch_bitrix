@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Bitrix;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Dsefremov\Tasksync\Module;
 
@@ -67,8 +68,22 @@ final class ActingUser
             if ($previous > 0) {
                 $USER->Authorize($previous, false, false);
             } else {
-                $USER->Logout();
+                self::forget();
             }
         }
+    }
+
+    /**
+     * Снять авторизацию процесса без CUser::Logout(): Logout меняет идентификатор сессии, а каждый
+     * обработчик onRegenerateSessionId (SessionLocalStorageManager) регистрирует ещё один — число
+     * обработчиков удваивается на каждый вызов, и пачка из пары десятков конвертов зависала на минуты
+     * (этап 4, наблюдение e2e). Сессии здесь нет (CLI, приём от пира), события выхода не нужны.
+     */
+    private static function forget(): void
+    {
+        global $USER;
+        $session = Application::getInstance()->getKernelSession();
+        unset($session['SESS_AUTH'], $session['SESS_OPERATIONS'], $session['fixed_session_id']);
+        $USER = new \CUser();
     }
 }

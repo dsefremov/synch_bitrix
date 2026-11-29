@@ -19,6 +19,8 @@
 //   file_limit {"mb":N} — лимит файла (max_file_size_mb)
 //   file_version {"name":..,"content":..|"size":байт} — новая версия файла Диска, как правка документа (событие onAfterAddVersion)
 //   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
+//   acting_probe — 14 смен пользователя ActingUser::run без сессии (как приём от пира): обработчики
+//                  onRegenerateSessionId не растут, пользователь процесса восстановлен (регрессия: зависание приёма)
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -118,6 +120,18 @@ $forget = static function (\Dsefremov\Tasksync\Db\Db $db): void {
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
 };
+if ($action === 'acting_probe') {
+    $handlers = static fn(): int => \count(\Bitrix\Main\EventManager::getInstance()->findEventHandlers('main', 'onRegenerateSessionId'));
+    global $USER;
+    $USER = new \CUser();
+    $before = $handlers();
+    $t0 = microtime(true);
+    for ($i = 0; $i < 14; $i++) {
+        ActingUser::run($i % 2 === 0 ? 1 : null, static fn(): array => []);
+    }
+    echo json_encode(['before' => $before, 'after' => $handlers(), 'current' => ActingUser::current(), 'seconds' => round(microtime(true) - $t0, 2)]), "\n";
+    exit;
+}
 switch ($action) {
     case 'user_add':
         $p = bin2hex(random_bytes(10)) . 'Aa1!';
