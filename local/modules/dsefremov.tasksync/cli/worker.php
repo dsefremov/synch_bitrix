@@ -67,6 +67,10 @@ try {
     foreach ($s->node->signals as $line) {
         echo '  signal: ', $line, "\n";
     }
+    // алерты (#32, ARCH 3.13.8): уведомления админки и мессенджера — при появлении, снятие — когда прошли
+    foreach (Dsefremov\Tasksync\Bitrix\Admin\AlertNotifier::sync($s->node, $s->alerts()) as $line) {
+        echo '  alert: ', $line, "\n";
+    }
     // хранение: nonce 10 мин, inbox 30 дней (ARCH.md 3.5, 3.9), сигналы 90 дней
     (new Dsefremov\Tasksync\Transport\SqlNonceStore($s->db))->purge(time() - 600);
     $s->node->inbox->purge(time() - 30 * 86400);

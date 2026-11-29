@@ -13,3 +13,6 @@ $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS'] = 'Push-сервер — обя
 $MESS['DSEFREMOV_TASKSYNC_PUSH_OK'] = 'Push-сервер настроен';
 $MESS['DSEFREMOV_TASKSYNC_OPT_EPOCH_MARKER'] = 'Путь к метке эпохи (вне бэкапа БД и файлов сайта; пусто — upload/dsefremov.tasksync/epoch.json)';
 $MESS['DSEFREMOV_TASKSYNC_EPOCH_MARKER_WARN'] = 'Метка эпохи лежит под DOCUMENT_ROOT: восстановление стенда из бэкапа сайта сам стенд не обнаружит';
+$MESS['DSEFREMOV_TASKSYNC_OPT_RECONCILE_AT'] = 'Ночная сверка по хэшам, ЧЧ:ММ (пусто — выключена)';
+$MESS['DSEFREMOV_TASKSYNC_OPT_DEP_MINUTES'] = 'Запрос недостающей зависимости у пира через, мин (по умолчанию 10)';
+$MESS['DSEFREMOV_TASKSYNC_OPT_ALERT_USERS'] = 'Алерты уровня error в мессенджер: ID пользователей через запятую';

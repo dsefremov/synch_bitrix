@@ -13,3 +13,6 @@ $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS'] = 'The push server is a mandato
 $MESS['DSEFREMOV_TASKSYNC_PUSH_OK'] = 'Push server is configured';
 $MESS['DSEFREMOV_TASKSYNC_OPT_EPOCH_MARKER'] = 'Epoch marker path (outside DB and site file backups; empty — upload/dsefremov.tasksync/epoch.json)';
 $MESS['DSEFREMOV_TASKSYNC_EPOCH_MARKER_WARN'] = 'The epoch marker is under DOCUMENT_ROOT: the stand will not detect its own restore from a site backup';
+$MESS['DSEFREMOV_TASKSYNC_OPT_RECONCILE_AT'] = 'Nightly hash reconcile, HH:MM (empty: off)';
+$MESS['DSEFREMOV_TASKSYNC_OPT_DEP_MINUTES'] = 'Request a missing dependency from the peer after, min (default 10)';
+$MESS['DSEFREMOV_TASKSYNC_OPT_ALERT_USERS'] = 'Error alerts to messenger: user IDs, comma separated';
