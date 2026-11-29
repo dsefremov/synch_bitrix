@@ -17,6 +17,7 @@ use Dsefremov\Tasksync\Queue\SqlOutbox;
 use Dsefremov\Tasksync\Registry\GuidRegistry;
 use Dsefremov\Tasksync\Registry\SqlGuidRegistry;
 use Dsefremov\Tasksync\State\SqlCursorStore;
+use Dsefremov\Tasksync\State\SqlSetStore;
 use Dsefremov\Tasksync\State\SqlStateStore;
 
 /** Связка служб одного стенда; без Битрикс (портал даёт Db и обработчики) */
@@ -24,6 +25,7 @@ final class Node
 {
     public readonly GuidRegistry $registry;
     public readonly SqlStateStore $state;
+    public readonly SqlSetStore $sets;
     public readonly SqlCursorStore $cursors;
     public readonly SqlOutbox $outbox;
     public readonly SqlInbox $inbox;
@@ -47,6 +49,7 @@ final class Node
     ) {
         $this->registry = new SqlGuidRegistry($db);
         $this->state = new SqlStateStore($db);
+        $this->sets = new SqlSetStore($db);
         $this->cursors = new SqlCursorStore($db);
         $this->outbox = new SqlOutbox($db);
         $this->inbox = new SqlInbox($db);

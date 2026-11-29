@@ -20,6 +20,7 @@ final class DealHandler implements EntityHandler
     public function apply(?int $localId, array $fields): int { /* создать или обновить, вернуть ID */ }
     public function delete(int $localId): void { /* удалить (или в корзину) */ }
     public function restore(int $localId): bool { return false; /* вернуть из корзины; false — ядро создаст заново */ }
+    public function setFields(): array { return []; /* поля-множества: слияние «добавить»/«убрать» (ADR-015) */ }
     public function dependencies(array $fields): array { return [$fields['ASSIGNED']]; } // GUID, без которых нельзя применить
 }
 ```

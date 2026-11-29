@@ -301,9 +301,10 @@ final class Receiver
         $local = $record?->localId !== null ? $handler->snapshot($record->localId) : null;
         if ($record !== null && $local !== null) {
             // неотправленные локальные правки должны иметь метку до сравнения
-            ChangeRecorder::stampChangedFields($this->node, $record->guid, $local);
+            ChangeRecorder::stampChangedFields($this->node, $record->guid, $local, $handler->setFields());
         }
         $known = $record === null ? [] : $this->node->state->fields($record->guid);
+        $setFields = $handler->setFields();
         $toApply = [];
         $newVersions = [];
         $conflicts = 0;
@@ -311,6 +312,17 @@ final class Receiver
         $unsentLocal = $record !== null && $this->node->outbox->hasUnsent($record->guid);
         foreach ($incoming as $name => $value) {
             $hlc = $this->fieldHlc($hlcs, $e, $name);
+            if (\in_array($name, $setFields, true)) {
+                // множество: слияние по элементам, а не LWW всего списка (ADR-015)
+                $localList = $local === null ? null : SetMerge::normalize($local[$name] ?? []);
+                $merged = SetMerge::merge($this->node, $e->guid, $e->entityType, $name, $value, $hlc, $localList, $unsentLocal, $conflicts);
+                $incoming[$name] = $merged;
+                $newVersions[$name] = FieldVersion::of($merged, ($known[$name] ?? null) !== null && $known[$name]->hlc->compare($hlc) > 0 ? $known[$name]->hlc : $hlc);
+                if ($localList !== null && $localList !== $merged) {
+                    $toApply[$name] = $merged;
+                }
+                continue;
+            }
             $remote = FieldVersion::of($value, $hlc);
             $localVersion = $known[$name] ?? null;
             $resolution = $this->node->resolver->resolveField($localVersion, $remote);
@@ -343,7 +355,9 @@ final class Receiver
             }
             $action = 'created';
             foreach ($incoming as $name => $value) {
-                $newVersions[$name] = FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name));
+                if (!\in_array($name, $setFields, true)) {
+                    $newVersions[$name] = FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name));
+                }
             }
         } elseif ($toApply !== []) {
             $handler->apply($localId, $toApply);

@@ -146,3 +146,15 @@ CREATE TABLE IF NOT EXISTS b_tasksync_dirty (
     UPDATED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (GUID)
 );
+
+-- Состояние элементов полей-множеств (соисполнители, наблюдатели, теги): слияние по «добавить» и «убрать»,
+-- у каждого элемента своя метка HLC; PRESENT=0 — элемент убран (надгробие элемента), ARCH.md 3.3, ADR-015
+CREATE TABLE IF NOT EXISTS b_tasksync_set_state (
+    GUID BINARY(16) NOT NULL,
+    FIELD VARCHAR(64) NOT NULL,
+    ELEM_HASH CHAR(64) NOT NULL,
+    ELEM TEXT NOT NULL,
+    PRESENT TINYINT NOT NULL,
+    HLC VARCHAR(64) NOT NULL,
+    PRIMARY KEY (GUID, FIELD, ELEM_HASH)
+);

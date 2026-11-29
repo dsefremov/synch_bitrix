@@ -47,11 +47,13 @@ final class EnvelopeFactory
             $fields = [];
             if ($snapshot !== null) {
                 // правки мимо событий (прямые записи) тоже получают метку
-                ChangeRecorder::stampChangedFields($node, $record->guid, $snapshot);
+                $setFields = $handler->setFields();
+                ChangeRecorder::stampChangedFields($node, $record->guid, $snapshot, $setFields);
                 $versions = $node->state->fields($record->guid);
                 ksort($snapshot);
                 foreach ($snapshot as $field => $value) {
-                    $fields[$field] = ['v' => $value, 'hlc' => $versions[$field]->hlc];
+                    // множество уходит состояниями элементов, а не списком (ADR-015)
+                    $fields[$field] = ['v' => \in_array($field, $setFields, true) ? SetMerge::states($node, $record->guid, $field) : $value, 'hlc' => $versions[$field]->hlc];
                 }
                 $hlc = $node->clock->now();
                 if ($op === Envelope::OP_RESTORE) {
