@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Сквозная проверка этапа 3 на двух стендах: пользователи и группы (#20), задачи и UF (#21), корзина (#22),
-# множества соисполнителей/наблюдателей/тегов (ADR-015). Действия — штатным API портала (CTaskItem, CUser,
-# CSocNetGroup, Recyclebin), события модуля пишут outbox так же, как из интерфейса.
+# множества соисполнителей/наблюдателей/тегов (ADR-015), псевдонимы GUID (ADR-017), автор изменения (ADR-018),
+# waiting_dep (ADR-019), регрессия PR #37. Действия — штатным API портала (задачи через ClassicTaskGateway модуля,
+# CUser, CSocNetGroup, Recyclebin), события модуля пишут outbox так же, как из интерфейса.
 #   DOCKER="sudo docker" stands/e2e-tasks.sh 2>&1 | tee e2e-tasks.log
 set -euo pipefail
 cd "$(dirname "$0")"

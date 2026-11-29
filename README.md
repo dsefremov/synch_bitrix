@@ -73,11 +73,16 @@ stands/                             два стенда env-docker для раз
 | Множества | `lib/Sync/SetMerge.php`, `b_tasksync_set_state` | соисполнители, наблюдатели, теги сливаются по «добавить»/«убрать» поэлементно (ARCH 3.3, ADR-015) |
 | Пользователи | `lib/Entity/User`, `lib/Bitrix/Tasks/UserGatewayBitrix.php` | уходят как зависимости задач; на получателе XML_ID → email → логин, иначе автосоздание: та же активность, без письма, случайный пароль, корневой отдел (ADR-008); лимит `autocreate_user_limit` (100) — сигнал `autocreate_limit` |
 | Группы | `lib/Entity/Group`, `GroupGatewayBitrix.php` | по названию, иначе создание с тем же GUID (владелец по GUID) |
-| Задачи | `lib/Entity/Task`, `ClassicTaskGateway.php` (CTaskItem), `TaskEvents.php` | стандартные поля, ссылки только GUID (постановщик, ответственный, группа, родитель, соисполнители, наблюдатели), теги, скалярные UF_*; зависимости уходят раньше задачи; удаление — в корзину, восстановление из корзины ловится ORM-событием `Task::OnAfterUpdate` (ADR-016) |
+| Задачи | `lib/Entity/Task`, `ClassicTaskGateway.php` (CTaskItem только здесь, за `TaskGateway`), `TaskEvents.php` | стандартные поля, ссылки только GUID (постановщик, ответственный, группа, родитель, соисполнители, наблюдатели), теги, скалярные UF_*, вложения `FILES`; зависимости уходят раньше задачи; удаление — в корзину, восстановление из корзины ловится ORM-событием `Task::OnAfterUpdate` (ADR-016; переход на V2 — замена шлюза) |
+| Чек-листы | `lib/Entity/Checklist`, `ChecklistGatewayBitrix.php`, `ChecklistEvents.php`, `cli/reconcile.php` | пункты по GUID; события пункта — быстрый путь, удаления — сверкой по `ACTIVITY_DATE` и ночью (ADR-001, ADR-020) |
+| Чат задачи | `lib/Entity/Chat`, `lib/Bitrix/Im` | сообщения с меткой `PARAMS[TASKSYNC_GUID]`, автор — сначала участник, исходная дата, правка и удаление; системные — нет (ADR-006/007, ADR-020) |
+| Файлы | `lib/Entity/File`, `lib/Bitrix/Disk`, маршрут `file` эндпоинта | метаданные в конверте, содержимое — по подписанной ссылке с проверкой sha256, без дублей, лимит `max_file_size_mb` (ADR-021) |
 
-Найденный по правилам пользователь или группа, уже связанные с другим GUID (оба стенда успели отправить его до первой
-синхронизации), — сигнал `guid_collision` и ручное разрешение: алиасы GUID в v1 отложены (#20).
-Опции: `enable_task_sync` (Y), `autocreate_user_limit` (100). Проверка на стендах: `stands/e2e-tasks.sh`.
+Одна сущность с GUID на обоих стендах (admin) — псевдоним: канонический GUID стенда 1, перепривязки нет (ADR-017).
+Изменения применяются от имени автора, иначе от `tech_user_id` (ADR-018). Зависимость, которую сейчас не создать
+(лимит), — `waiting_dep` без расхода попыток, через 7 дней — dead + gap (ADR-019).
+Опции: `enable_task_sync` (Y), `autocreate_user_limit` (100), `tech_user_id` (1), `max_file_size_mb` (100).
+Проверка на стендах: `stands/e2e-tasks.sh`, `stands/e2e-entities.sh` (нужен push-сервер стенда: `stands/pull.sh`).
 
 ## Проверки локально
 
