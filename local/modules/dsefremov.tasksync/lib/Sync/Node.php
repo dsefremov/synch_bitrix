@@ -44,6 +44,8 @@ final class Node
     public \Dsefremov\Tasksync\Queue\OutboxLimits $limits;
     /** метка эпохи вне БД (#29): портал — файл в upload; null — только обнаружение пиром */
     public ?EpochMarker $epochMarker = null;
+    /** через сколько секунд ожидания зависимости получатель запрашивает её у пира (#28; опция dependency_request_minutes) */
+    public int $dependencyRequestAfter = DependencyRequests::DEFAULT_AFTER_SECONDS;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */

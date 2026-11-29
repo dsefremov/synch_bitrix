@@ -20,7 +20,7 @@ final class SqlSignalLog
     public const OUTBOX_NEAR_LIMIT = 'outbox_near_limit';
     /** записи outbox сверх срока/лимита переведены на уровень 1 (список «грязных» GUID) */
     public const OUTBOX_OVERFLOW = 'outbox_overflow';
-    /** получатель запросил у пира зависимость, которой ждёт дольше 10 минут (ARCH 3.13.4) */
+    /** получатель запросил у пира зависимость, которой ждёт дольше dependency_request_minutes (по умолчанию 10 минут) (ARCH 3.13.4) */
     public const DEPENDENCY_REQUESTED = 'dependency_requested';
     /** пара ждёт полной пересинхронизации (#29, ARCH 3.13.7) */
     public const RESYNC_REQUIRED = 'resync_required';
@@ -28,6 +28,8 @@ final class SqlSignalLog
     public const RESTORE_DETECTED = 'restore_detected';
     /** полная пересинхронизация применена (отчёт) */
     public const RESYNC_DONE = 'resync_done';
+    /** сверка по хэшам нашла расхождения (#30) */
+    public const RECONCILE_DIFF = 'reconcile_diff';
     public const GAP_RECEIVED = 'gap_received';
     public const PRIMARY_MISMATCH = 'primary_node_mismatch';
     public const WAITING_DEP = 'waiting_dep';

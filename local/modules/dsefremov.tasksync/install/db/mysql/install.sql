@@ -233,3 +233,20 @@ CREATE TABLE IF NOT EXISTS b_tasksync_initial_run (
     PRIMARY KEY (ID),
     KEY ix_tasksync_initial_run_phase (PHASE, ID)
 );
+
+-- Прогоны сверки и пересинхронизации (#30, ARCH 3.13.7 п. 4): вид (reconcile, resync), dry-run, итог, число
+-- расхождений, отчёт JSON (по типам), длительность; журнал для админки
+CREATE TABLE IF NOT EXISTS b_tasksync_run (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    KIND VARCHAR(16) NOT NULL,
+    TRIGGERED_BY VARCHAR(16) NOT NULL,
+    DRY_RUN TINYINT NOT NULL DEFAULT 0,
+    STATUS VARCHAR(16) NOT NULL,
+    DIFFER INT UNSIGNED NOT NULL DEFAULT 0,
+    REPORT MEDIUMTEXT NULL,
+    ERROR TEXT NULL,
+    STARTED_AT INT UNSIGNED NOT NULL,
+    FINISHED_AT INT UNSIGNED NULL,
+    PRIMARY KEY (ID),
+    KEY ix_tasksync_run_kind (KIND, ID)
+);

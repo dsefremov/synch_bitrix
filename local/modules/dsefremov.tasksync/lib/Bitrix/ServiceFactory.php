@@ -78,6 +78,8 @@ final class ServiceFactory
             max(10, (int) Option::get(Module::ID, 'outbox_max_rows', '100000')),
             max(1, (int) Option::get(Module::ID, 'outbox_max_mb', '500')) * 1024 * 1024,
         );
+        // запрос недостающей зависимости у пира (#28): через dependency_request_minutes ожидания, по умолчанию 10, минимум 1
+        $this->node->dependencyRequestAfter = max(1, (int) Option::get(Module::ID, 'dependency_request_minutes', '10')) * 60;
         // метка эпохи вне БД (#29): БД восстановлена из бэкапа без этого файла — новая эпоха и полная пересинхронизация.
         // Опция epoch_marker_path — файл вне каталогов, попадающих в бэкап БД (по умолчанию upload модуля)
         $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker(self::epochMarkerPath());

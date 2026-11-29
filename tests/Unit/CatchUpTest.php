@@ -226,6 +226,32 @@ final class CatchUpTest extends TestCase
         self::assertSame(SqlInbox::APPLIED, $p->b->node->inbox->latestStatusForGuid($taskGuid));
     }
 
+    public function testDependencyRequestTimeoutIsConfigurable(): void
+    {
+        $p = new Pair();
+        $p->b->node->dependencyRequestAfter = 2 * 60; // опция dependency_request_minutes = 2
+        $u = $p->a->users->add('ts_short', 'short@corp.test');
+        $taskGuid = $p->a->guidOf($p->a->tasks->add(['TITLE' => 'короткий таймаут', 'RESPONSIBLE_ID' => $u]), 'task');
+        $p->a->db->execute("DELETE FROM b_tasksync_outbox WHERE ENTITY_TYPE = 'user'");
+        $p->sync();
+        self::assertSame(SqlInbox::PARKED, $p->b->node->inbox->latestStatusForGuid($taskGuid));
+
+        $p->advance(90);
+        $p->workerB->runOnce();
+        self::assertNotContains('request', $p->toA->actions, 'до 2 минут ждёт');
+        $p->advance(40);
+        $p->workerB->runOnce();
+        self::assertContains('request', $p->toA->actions, 'через 2 минуты (а не 10) запросил');
+        self::assertStringContainsString('дольше 2 мин', $p->b->node->signalLog->recent(1, SqlSignalLog::DEPENDENCY_REQUESTED)[0]['message'] ?? '');
+        $p->toA->actions = [];
+        $p->advance(60);
+        $p->workerB->runOnce();
+        self::assertNotContains('request', $p->toA->actions, 'повтор не чаще того же интервала');
+        $p->advance(61);
+        $this->catchUp($p);
+        self::assertNotNull($p->b->localIdOf($taskGuid));
+    }
+
     public function testDeadLetterListRetryAllAndClose(): void
     {
         $p = new Pair(backoffA: new Backoff(maxAttempts: 1, random: static fn(): float => 0.5));

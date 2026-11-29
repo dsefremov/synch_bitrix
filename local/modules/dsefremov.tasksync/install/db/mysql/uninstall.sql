@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS b_tasksync_cursor;
 DROP TABLE IF EXISTS b_tasksync_nonce;
 DROP TABLE IF EXISTS b_tasksync_conflict_log;
 DROP TABLE IF EXISTS b_tasksync_inbox;
+DROP TABLE IF EXISTS b_tasksync_run;
 DROP TABLE IF EXISTS b_tasksync_outbox;
 DROP TABLE IF EXISTS b_tasksync_field_state;
 DROP TABLE IF EXISTS b_tasksync_state;
