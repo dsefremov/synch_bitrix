@@ -16,6 +16,8 @@ final class SqlConflictLog
     public const RULE_DELETE_WINS = 'delete_wins';
     /** параллельные «добавить»/«убрать» одного элемента множества (ADR-015) */
     public const RULE_SET_ELEMENT = 'set_element';
+    /** первичная выгрузка (#27): у связанной пары побеждает стенд 1, значение стенда 2 — сюда */
+    public const RULE_INITIAL = 'initial_primary_wins';
 
     public function __construct(private readonly Db $db) {}
 

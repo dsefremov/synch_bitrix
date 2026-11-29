@@ -8,6 +8,8 @@ use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Envelope\Capabilities;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
 use Dsefremov\Tasksync\Guid\Uuid;
+use Dsefremov\Tasksync\Initial\InitialSync;
+use Dsefremov\Tasksync\Initial\PeerInventory;
 use Dsefremov\Tasksync\Transport\AuthException;
 use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
@@ -26,6 +28,9 @@ final class Endpoint
         'capabilities' => 'GET',
         // содержимое файла по короткоживущей подписанной ссылке (#25, ARCH 3.7)
         'file' => 'GET',
+        // первичная выгрузка (#27): снимки по GUID для сопоставления на стенде 2 и его «готов»
+        'inventory' => 'POST',
+        'ready' => 'POST',
     ];
 
     /** @var list<string> строки для журнала портала */
@@ -68,6 +73,12 @@ final class Endpoint
                 'receive' => $this->receive($body),
                 'hello' => $this->hello($body),
                 'file' => $this->file($path, $now),
+                'inventory' => self::out(200, (new PeerInventory($this->node))->page(
+                    \is_string($body['type'] ?? null) ? $body['type'] : '',
+                    \is_string($body['after'] ?? null) ? $body['after'] : '',
+                    \is_int($body['limit'] ?? null) ? $body['limit'] : 200,
+                )),
+                'ready' => $this->ready(),
                 default => self::out(200, Capabilities::describe($this->node->nodeId, $this->node->handlers, $this->node->primaryNode)),
             };
         } catch (EnvelopeException|\InvalidArgumentException $e) {
@@ -126,6 +137,15 @@ final class Endpoint
         }
 
         return self::out(200, Hello::build($this->node));
+    }
+
+    /** @return array{status: int, body: array<mixed>} */
+    private function ready(): array
+    {
+        $this->node->cursors->set(InitialSync::PEER_READY, $this->node->now());
+        $this->log[] = 'первичная выгрузка: пир сопоставлен и выгружен';
+
+        return self::out(200, ['ok' => true]);
     }
 
     /**

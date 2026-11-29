@@ -164,6 +164,14 @@ final class TaskHandler implements EntityHandler
         return $localId;
     }
 
+    /** Дата создания (ISO 8601) — только для сопоставления первичной выгрузки (#27), не поле синхронизации */
+    public function createdDate(int $localId): ?string
+    {
+        $value = $this->tasks->get($localId)['CREATED_DATE'] ?? null;
+
+        return \is_string($value) && $value !== '' ? $value : null;
+    }
+
     public function setFields(): array
     {
         return ['ACCOMPLICES', 'AUDITORS', 'TAGS', 'FILES'];

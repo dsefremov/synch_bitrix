@@ -8,6 +8,7 @@
 //   state — задачи (ссылки логинами/названиями), корзина, тестовые пользователи и группы, реестр, очереди, журналы
 //   limit {"value":N} — лимит автосоздания пользователей
 //   reset — только тестовые стенды: задачи (и корзина), пользователи ts_*, группы «TS *», таблицы модуля
+//   forget — только таблицы модуля (кроме номера схемы): портал «с данными до установки модуля» (#26, #27)
 //   cl_add {"guid":task,"title":..,"parent":"название"|null,"important":bool}  cl_update {"guid":task,"title":..,"fields":{TITLE,IS_COMPLETE,..}}
 //   cl_delete_v2 {"guid":task,"title":..} — как новая карточка: сохранение списка без пункта (события пункта нет)
 //   reconcile — ночная сверка (cli/reconcile.php --full)
@@ -18,6 +19,8 @@
 //   file_limit {"mb":N} — лимит файла (max_file_size_mb)
 //   file_version {"name":..,"content":..|"size":байт} — новая версия файла Диска, как правка документа (событие onAfterAddVersion)
 //   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
+//   acting_probe — 14 смен пользователя ActingUser::run без сессии (как приём от пира): обработчики
+//                  onRegenerateSessionId не растут, пользователь процесса восстановлен (регрессия: зависание приёма)
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -110,6 +113,25 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
         return [];
     });
 };
+// таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
+$forget = static function (\Dsefremov\Tasksync\Db\Db $db): void {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run'] as $t) {
+        $db->execute('DELETE FROM b_tasksync_' . $t);
+    }
+    $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
+};
+if ($action === 'acting_probe') {
+    $handlers = static fn(): int => \count(\Bitrix\Main\EventManager::getInstance()->findEventHandlers('main', 'onRegenerateSessionId'));
+    global $USER;
+    $USER = new \CUser();
+    $before = $handlers();
+    $t0 = microtime(true);
+    for ($i = 0; $i < 14; $i++) {
+        ActingUser::run($i % 2 === 0 ? 1 : null, static fn(): array => []);
+    }
+    echo json_encode(['before' => $before, 'after' => $handlers(), 'current' => ActingUser::current(), 'seconds' => round(microtime(true) - $t0, 2)]), "\n";
+    exit;
+}
 switch ($action) {
     case 'user_add':
         $p = bin2hex(random_bytes(10)) . 'Aa1!';
@@ -301,9 +323,10 @@ switch ($action) {
             $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
         }
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
-        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner', 'file_job'] as $t) {
-            $s->db->execute('DELETE FROM b_tasksync_' . $t);
-        }
+        $forget($s->db);
+        break;
+    case 'forget': // «модуль только что поставлен на портал с данными»: таблицы модуля пусты, данные портала — на месте
+        $forget($s->db);
         break;
 }
 $db = $s->db;
@@ -349,5 +372,6 @@ $out['signals'] = $db->fetchAll('SELECT CODE, LEVEL, MESSAGE FROM b_tasksync_sig
 $out['aliases'] = $db->fetchAll('SELECT LOWER(HEX(ALIAS_GUID)) AS ALIAS, LOWER(HEX(GUID)) AS GUID FROM b_tasksync_guid_alias');
 $out['file_jobs'] = $db->fetchAll('SELECT LOWER(HEX(GUID)) AS GUID, LOCAL_ID, STATUS, ATTEMPTS, LAST_ERROR FROM b_tasksync_file_job ORDER BY ID');
 $out['cursors'] = $db->fetchAll("SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME LIKE 'file_stream%'");
+$out['candidates'] = $s->node->initial->candidates();
 $out['registry'] = $db->fetchAll("SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE FROM b_tasksync_guid ORDER BY ID");
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";

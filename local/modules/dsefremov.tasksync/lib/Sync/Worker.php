@@ -60,7 +60,8 @@ final class Worker
         $now = $this->node->now();
         $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false];
         Heartbeat::beat($this->node);
-        if ($this->node->cursors->get('paused_until') > $now) {
+        if ($this->node->cursors->get('paused_until') > $now || \Dsefremov\Tasksync\Initial\InitialSync::held($this->node)) {
+            // пауза после отказа подписи или на время первичной выгрузки (cli/initial.php hold)
             $stats['paused'] = true;
 
             return $stats;

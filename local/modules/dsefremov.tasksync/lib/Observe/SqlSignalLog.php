@@ -24,7 +24,7 @@ final class SqlSignalLog
     /** журнал: от чьего имени создана копия файла в чате задачи (автор или системный пользователь) */
     public const CHAT_FILE_COPY = 'chat_file_copy';
     /** уровень сигнала по коду: info — к сведению, warn — нужно внимание (по умолчанию) */
-    public const INFO_CODES = [self::GUID_ALIAS, self::CHAT_FILE_COPY];
+    public const INFO_CODES = [self::GUID_ALIAS, self::CHAT_FILE_COPY, 'chat_attachment_wait'];
 
     public function __construct(private readonly Db $db) {}
 

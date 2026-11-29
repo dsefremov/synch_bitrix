@@ -34,7 +34,7 @@ final class ModuleLayoutTest extends TestCase
         sort($tables);
         self::assertSame([
             'b_tasksync_conflict_log', 'b_tasksync_cursor', 'b_tasksync_dirty', 'b_tasksync_field_state', 'b_tasksync_file_job', 'b_tasksync_guid',
-            'b_tasksync_guid_alias', 'b_tasksync_inbox', 'b_tasksync_nonce', 'b_tasksync_outbox', 'b_tasksync_owner', 'b_tasksync_set_state', 'b_tasksync_signal', 'b_tasksync_state',
+            'b_tasksync_guid_alias', 'b_tasksync_inbox', 'b_tasksync_initial_run', 'b_tasksync_match_candidate', 'b_tasksync_nonce', 'b_tasksync_outbox', 'b_tasksync_owner', 'b_tasksync_set_state', 'b_tasksync_signal', 'b_tasksync_stamp_progress', 'b_tasksync_state',
         ], $tables);
         $uninstall = (string) file_get_contents(self::DIR . '/install/db/mysql/uninstall.sql');
         foreach ($tables as $table) {

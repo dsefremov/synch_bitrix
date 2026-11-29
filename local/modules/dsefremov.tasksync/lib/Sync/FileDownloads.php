@@ -127,6 +127,7 @@ final class FileDownloads
         }
         (new Receiver($this->node))->resolveLateRefs($guid);
         $this->node->fileJobs->done($job['id']);
+        $this->node->bumpDepsEpoch(); // сообщения, ждущие это вложение у пира, проснутся (этап 4, п. 1)
     }
 
     /**
@@ -137,6 +138,7 @@ final class FileDownloads
     private function dead(array $job, string $name, string $error, int $attempts, int $now, bool $signal = true): string
     {
         $this->node->fileJobs->dead($job['id'], $attempts, $error, $now);
+        $this->node->bumpDepsEpoch(); // ждущие сообщения опубликуются без вложения, с пометкой
         $this->node->dirty->add($job['guid'], FileHandler::TYPE, SqlDirtyList::REASON_DEAD, $now);
         if ($signal) {
             $this->node->signal(self::SIGNAL_DEAD, sprintf('файл «%s» (%s) не скачан (%d попыток): %s; задача и сообщения — без него, GUID в списке сверки', $name, $job['guid'], $attempts, $error));

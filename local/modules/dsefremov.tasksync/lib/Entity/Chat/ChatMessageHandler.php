@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Entity\Chat;
 
+use Dsefremov\Tasksync\Entity\DependencyUnavailableException;
 use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\OwnerDeletedException;
@@ -18,21 +19,28 @@ use Dsefremov\Tasksync\State\SqlOwnerStore;
  * Системные (SYSTEM=Y, без автора) и удалённые не передаются: удалённое уходит удалением. Автор, не
  * участник задачи на этом стенде, сначала становится наблюдателем (без SKIP_USER_CHECK) — изменение
  * задачи уходит пиру. Правка — текст по LWW; автор и дата не меняются.
- * Вложение комментария, которое ещё качается (очередь файлов, ADR-022), — временная ошибка: сообщение
- * придёт повтором доставки уже с файлом (в im файл к готовому сообщению не добавить). Не перенесённый
- * файл (больше лимита, dead) — сообщение без него.
+ * Вложение комментария, которое ещё качается (очередь файлов, ADR-022), — waiting_dep (ADR-019): отправитель
+ * ждёт без расхода попыток, закрытие задания скачивания будит его через deps_epoch (в im файл к готовому
+ * сообщению не добавить). Не перенесённый файл (dead, больше лимита, не пришёл) — сообщение без него,
+ * с пометкой «вложение не синхронизировано: <имя>, <причина>» и сигналом (этап 4, п. 1, ADR-024).
  */
 final class ChatMessageHandler implements GuidAwareHandler
 {
     public const TYPE = 'chat_message';
+
+    public const SIGNAL_ATTACHMENT_WAIT = 'chat_attachment_wait';
+
+    public const SIGNAL_ATTACHMENT_MISSING = 'chat_attachment_missing';
 
     public function __construct(
         private readonly ChatGateway $chat,
         private readonly TaskGateway $tasks,
         private readonly RefResolver $refs,
         private readonly SqlOwnerStore $owners,
-        /** @var (\Closure(string): bool)|null файл с этим GUID стоит в очереди скачивания (ещё доедет) */
-        private readonly ?\Closure $fileArriving = null,
+        /** @var (\Closure(string): array{state: 'pending'|'missing', name: string, reason: string})|null состояние вложения, которого нет на Диске (Sync\AttachmentStates) */
+        private readonly ?\Closure $attachmentState = null,
+        /** @var (\Closure(string, string): void)|null сигнал администратору */
+        private readonly ?\Closure $signal = null,
     ) {}
 
     public function type(): string
@@ -96,16 +104,29 @@ final class ChatMessageHandler implements GuidAwareHandler
         if ($authorId === null) {
             throw new \RuntimeException('сообщение: автор не найден');
         }
+        $text = \is_string($fields['MESSAGE'] ?? null) ? $fields['MESSAGE'] : '';
+        $missing = [];
         foreach (\is_array($fields['FILES'] ?? null) ? $fields['FILES'] : [] as $g) {
-            if (\is_string($g) && $this->refs->localIdOf($g) === null && $this->fileArriving !== null && ($this->fileArriving)($g)) {
-                throw new \RuntimeException(sprintf('сообщение %s: вложение %s ещё качается — повтор доставки', $guid, $g));
+            if (!\is_string($g) || $this->refs->localIdOf($g) !== null || $this->attachmentState === null) {
+                continue;
+            }
+            $st = ($this->attachmentState)($g);
+            if ($st['state'] === 'pending') {
+                throw new DependencyUnavailableException(self::SIGNAL_ATTACHMENT_WAIT, sprintf('сообщение %s ждёт вложение «%s» (%s): %s; без расхода попыток, проснётся по закрытию задания скачивания', $guid, $st['name'], $g, $st['reason']));
+            }
+            $missing[] = $st;
+        }
+        foreach ($missing as $st) {
+            $text .= "\n" . sprintf('[вложение не синхронизировано: %s, %s]', $st['name'], $st['reason']);
+            if ($this->signal !== null) {
+                ($this->signal)(self::SIGNAL_ATTACHMENT_MISSING, sprintf('сообщение %s (задача #%d) опубликовано без вложения «%s»: %s', $guid, $taskId, $st['name'], $st['reason']));
             }
         }
         $this->ensureParticipant($taskId, $authorId);
         $id = $this->chat->add(
             $taskId,
             $authorId,
-            \is_string($fields['MESSAGE'] ?? null) ? $fields['MESSAGE'] : '',
+            $text,
             \is_string($fields['DATE'] ?? null) ? $fields['DATE'] : gmdate('Y-m-d\TH:i:s+00:00'),
             $guid,
             $this->localFiles($fields['FILES'] ?? []),

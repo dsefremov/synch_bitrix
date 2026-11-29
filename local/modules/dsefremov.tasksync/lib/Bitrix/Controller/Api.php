@@ -54,6 +54,16 @@ final class Api extends Controller
         return $this->dispatch('file');
     }
 
+    public function inventoryAction(): HttpResponse
+    {
+        return $this->dispatch('inventory');
+    }
+
+    public function readyAction(): HttpResponse
+    {
+        return $this->dispatch('ready');
+    }
+
     /** Общая для всех действий процедура: проверка подписи и работа — внутри Endpoint::handle */
     private function dispatch(string $action): HttpResponse
     {

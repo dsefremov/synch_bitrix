@@ -113,7 +113,11 @@ t $A file_upload '{"name":"фото-стойки.jpg","content":"JPEG: стой�
 t $A msg_post "{\"guid\":\"$G\",\"text\":\"Фото стойки\",\"files\":[\"фото-стойки.jpg\"],\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null
 sync
 ok "ADR-022: сообщение с вложением ждёт, пока файл скачается (очередь файлов после коммита)" $B "not any(m['MESSAGE']=='Фото стойки' for m in $T['CHAT'])" "$G"
-sleep 32; sync  # повтор доставки сообщения у отправителя — через 30 с
+echo "outbox $A (сообщение): $(t $A state | q "[(o['STATUS'], o['ATTEMPTS']) for o in d['outbox'] if o['ENTITY_TYPE']=='chat_message' and o['STATUS']!='sent']")"
+ok "этап 4, п. 1: сообщение ждёт своё вложение в waiting_dep, попытки не расходуются" $A "any(o['ENTITY_TYPE']=='chat_message' and o['STATUS']=='waiting_dep' and int(o['ATTEMPTS'])==0 for o in d['outbox'])"
+ok "этап 4, п. 1: файл на $B уже скачан (задание закрыто)" $B "d['file_jobs']==[]"
+# пробуждение — deps_epoch $B в hello (раз в минуту), а не повтор каждые 30 с и не часовая перепроверка
+sleep 62; sync
 echo "чат $B: $(show_chat $B $G)"
 ok "#25: сообщение с файлом на $B, файл в хранилище мессенджера, sha256 как на $A" $B "[[f['NAME'], f['SHA256'], f['STORAGE']] for m in $T['CHAT'] for f in m['FILES']]==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([(f['NAME'], f['SHA256'], f['STORAGE']) for m in $T['CHAT'] for f in m['FILES']])" "$G")"
 echo "журнал копии в чат $B: $(t $B state | q "[s['LEVEL']+': '+s['MESSAGE'] for s in d['signals'] if s['CODE']=='chat_file_copy']")"
@@ -130,6 +134,14 @@ ok "#25: на $B сигнал file_too_large с именем и лимитом" 
 ok "#25: задача на $B обновилась без большого файла" $B "$T['TITLE']=='TS: стенд для этапа 3 (+образ)' and [f['NAME'] for f in $T['FILES']]==['смета.txt']" "$G"
 t $B task_update "{\"guid\":\"$G\",\"fields\":{\"PRIORITY\":2},\"as\":\"ts_ivan\"}" >/dev/null; sync
 ok "#25: правка на $B не открепила на $A файл, которого на $B нет" $A "sorted(f['NAME'] for f in $T['FILES'])==['образ-диска.bin','смета.txt'] and $T['PRIORITY']==2" "$G"
+
+step "9b. этап 4, п. 1: вложение комментария больше лимита — сообщение на $B без файла, с пометкой и сигналом"
+t $A file_upload '{"name":"запись-встречи.bin","size":1500000,"as":"ts_ivan"}' >/dev/null
+t $A msg_post "{\"guid\":\"$G\",\"text\":\"Запись встречи\",\"files\":[\"запись-встречи.bin\"],\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null
+sync
+echo "чат $B: $(t $B state | q "[m['MESSAGE'] for m in $T['CHAT'] if m['MESSAGE'].startswith('Запись встречи')]" "$G")"
+ok "этап 4, п. 1: сообщение опубликовано без вложения, с пометкой «вложение не синхронизировано: имя, причина»" $B "any(m['MESSAGE'].startswith('Запись встречи') and 'вложение не синхронизировано: запись-встречи.bin, больше лимита' in m['MESSAGE'] and m['FILES']==[] for m in $T['CHAT'])" "$G"
+ok "этап 4, п. 1: сигнал chat_attachment_missing" $B "any(s['CODE']=='chat_attachment_missing' and 'запись-встречи.bin' in s['MESSAGE'] for s in d['signals'])"
 
 step "10. #25 Открепление с $B: на $A откреплён, с Диска не удалён"
 t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null; sync

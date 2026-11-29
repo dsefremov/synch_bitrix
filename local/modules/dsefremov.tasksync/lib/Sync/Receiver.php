@@ -163,8 +163,16 @@ final class Receiver
             if ($ex instanceof PermanentApplyException) {
                 $this->node->signal($ex->signalCode, $ex->getMessage());
             }
-            $this->node->db->transaction(function () use ($e, $outcome, $now): void {
-                $this->node->inbox->record($e, SqlInbox::FAILED, ['error' => $outcome['error']], [], $now);
+            // код и имя — для пометки зависящих сообщений («вложение не синхронизировано», этап 4, п. 1)
+            $result = ['error' => $outcome['error']];
+            if ($ex instanceof PermanentApplyException) {
+                $result['code'] = $ex->signalCode;
+            }
+            if (\is_string($e->fields['NAME']['v'] ?? null)) {
+                $result['title'] = $e->fields['NAME']['v'];
+            }
+            $this->node->db->transaction(function () use ($e, $result, $now): void {
+                $this->node->inbox->record($e, SqlInbox::FAILED, $result, [], $now);
                 $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
                 $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
             });
@@ -199,6 +207,13 @@ final class Receiver
                 $missing[] = $dep;
                 // зависимость уже приходила, но её нельзя создать — ждать её у отправителя без попыток (ADR-019)
                 $unavailable = $unavailable || \in_array($this->node->inbox->latestStatusForGuid($dep), [SqlInbox::WAITING_DEP, SqlInbox::FAILED], true);
+            }
+        }
+        if ($e->op === Envelope::OP_UPSERT && $this->node->registry->findByGuid($e->guid) === null) {
+            $pair = $this->node->initial->candidate($e->entityType, $e->guid);
+            if ($pair !== null && \in_array($pair['status'], [\Dsefremov\Tasksync\Initial\SqlInitialStore::OPEN, \Dsefremov\Tasksync\Initial\SqlInitialStore::DEFER, \Dsefremov\Tasksync\Initial\SqlInitialStore::LINK], true)) {
+                // неоднозначная пара первичной выгрузки (ARCH 3.12.6): не создавать дубль, ждать решения
+                return ['status' => SqlInbox::WAITING_DEP, 'waiting_for' => [$e->guid], 'error' => 'неоднозначная пара первичной выгрузки ждёт решения'];
             }
         }
         if ($missing !== []) {

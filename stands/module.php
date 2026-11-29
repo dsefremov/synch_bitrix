@@ -23,7 +23,7 @@ if ($action === 'install' && !ModuleManager::isModuleInstalled($id)) {
     $ok = $module->DoUninstall();
     echo "DoUninstall: ", var_export($ok, true), "\n";
 }
-$all = ['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner', 'file_job'];
+$all = ['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run'];
 $tables = array_filter(
     $all,
     static fn (string $t): bool => Application::getConnection()->isTableExists('b_tasksync_' . $t),

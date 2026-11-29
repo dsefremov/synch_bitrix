@@ -39,6 +39,7 @@ final class Node
     public readonly SqlDirtyList $dirty;
     public readonly SqlFileJobs $fileJobs;
     public readonly SqlOwnerStore $owners;
+    public readonly \Dsefremov\Tasksync\Initial\SqlInitialStore $initial;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
@@ -63,6 +64,7 @@ final class Node
         $this->state = new SqlStateStore($db);
         $this->sets = new SqlSetStore($db);
         $this->owners = new SqlOwnerStore($db);
+        $this->initial = new \Dsefremov\Tasksync\Initial\SqlInitialStore($db);
         $this->cursors = new SqlCursorStore($db);
         $this->outbox = new SqlOutbox($db);
         $this->inbox = new SqlInbox($db);

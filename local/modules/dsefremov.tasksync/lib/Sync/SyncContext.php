@@ -34,4 +34,29 @@ final class SyncContext
             --self::$depth;
         }
     }
+
+    private static int $readOnlyRefs = 0;
+
+    /** Ссылки только читаются (сопоставление первичной выгрузки, ADR-024): без новых GUID и записей outbox */
+    public static function refsReadOnly(): bool
+    {
+        return self::$readOnlyRefs > 0;
+    }
+
+    /**
+     * @template T
+     *
+     * @param callable(): T $fn
+     *
+     * @return T
+     */
+    public static function readOnlyRefs(callable $fn): mixed
+    {
+        ++self::$readOnlyRefs;
+        try {
+            return $fn();
+        } finally {
+            --self::$readOnlyRefs;
+        }
+    }
 }

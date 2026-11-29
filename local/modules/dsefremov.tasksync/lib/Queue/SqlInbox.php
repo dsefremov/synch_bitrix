@@ -80,6 +80,29 @@ final class SqlInbox
         return $row === null ? null : (string) $row['STATUS'];
     }
 
+    /**
+     * Последний приём по сущности со статусом и результатом (null — конвертов по ней не было)
+     *
+     * @return array{status: string, result: array<string, mixed>}|null
+     */
+    public function latestForGuid(string $guid): ?array
+    {
+        $row = $this->db->fetchOne(
+            'SELECT STATUS, RESULT FROM b_tasksync_inbox WHERE GUID = UNHEX(?) ORDER BY RECEIVED_AT DESC, ID DESC LIMIT 1',
+            [SqlGuidRegistry::hex($guid)],
+        );
+        if ($row === null) {
+            return null;
+        }
+        $result = json_decode((string) ($row['RESULT'] ?? ''), true);
+        $out = [];
+        foreach (\is_array($result) ? $result : [] as $k => $v) {
+            $out[(string) $k] = $v;
+        }
+
+        return ['status' => (string) $row['STATUS'], 'result' => $out];
+    }
+
     /** Событие, ждавшее зависимость, закрыто gap: больше не придёт (ADR-012) */
     public function closeParked(string $eventId, int $now): void
     {
