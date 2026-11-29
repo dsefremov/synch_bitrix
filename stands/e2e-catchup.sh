@@ -151,8 +151,10 @@ step "6. Живой поток после пересинхронизации"
 t $B task_update "{\"guid\":\"$GB\",\"fields\":{\"TITLE\":\"TS: B-правка после пересинхронизации\"}}" >/dev/null
 rounds 2
 ok "$A: правка B доехала" $A "any(x['TITLE']=='TS: B-правка после пересинхронизации' for x in $TS)"
-cli $A resync status
-cli $B resync status
+for s in $A $B; do
+    OUT=$(cli $s resync status 2>&1 || true); echo "$OUT"
+    if grep -q 'ВНИМАНИЕ: метка эпохи' <<<"$OUT" && grep -q '"warnings"' <<<"$OUT"; then echo "OK: $s: status предупреждает, что метка по умолчанию — под DOCUMENT_ROOT (в бэкапе)"; else echo "FAIL: $s: нет предупреждения о метке"; FAILS=$((FAILS+1)); fi
+done
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "ИТОГ: всё OK"; else echo "ИТОГ: FAIL=$FAILS"; exit 1; fi
