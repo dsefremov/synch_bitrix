@@ -90,6 +90,9 @@ final class Worker
         if ($retention['trimmed'] > 0) {
             $this->log[] = sprintf('outbox: %d записей переведены на уровень 1 (список «грязных» GUID)', $retention['trimmed']);
         }
+        if ($retention['error'] !== null) {
+            $this->log[] = $retention['error'];
+        }
         $caught = (new CatchUp($this->node))->run();
         if ($caught > 0) {
             $this->log[] = sprintf('уровень 1: текущее состояние %d сущностей поставлено в outbox', $caught);

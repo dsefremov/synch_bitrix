@@ -10,6 +10,7 @@ use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Queue\Backoff;
 use Dsefremov\Tasksync\Queue\DeadLetter;
 use Dsefremov\Tasksync\Queue\OutboxLimits;
+use Dsefremov\Tasksync\Queue\Retention;
 use Dsefremov\Tasksync\Queue\SqlDirtyList;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Queue\SqlOutbox;
@@ -90,6 +91,69 @@ final class CatchUpTest extends TestCase
         self::assertSame([], $p->b->node->dirty->all(), 'gap у получателя закрыт дозагрузкой той же сущности');
         self::assertSame($p->a->node->cursors->get('out_seq'), $p->b->node->cursors->get(Node::cursor('applied_seq', 'b24a')), 'seq урезанных закрыты gap, водяной знак догнал');
         self::assertArrayNotHasKey(SqlOutbox::DEAD, $p->a->outboxStats());
+    }
+
+    public function testTrimAndDirtyAreAtomicFailureLosesNothingAndRetryCompletes(): void
+    {
+        $p = new Pair();
+        $p->toB->down = true;
+        $ids = [];
+        for ($i = 1; $i <= 8; ++$i) {
+            $ids[] = $p->a->notes->add('атомарность ' . $i);
+        }
+        $p->workerA->runOnce(); // все 8 заморожены (с payload)
+        $p->a->node->limits = new OutboxLimits(maxRows: 5);
+        $db = $p->a->db;
+        $payloads = static fn(): array => array_map(static fn(array $r): array => [$r['STATUS'], $r['PAYLOAD'] !== null], $db->fetchAll('SELECT STATUS, PAYLOAD FROM b_tasksync_outbox ORDER BY ID'));
+        $before = $payloads();
+        self::assertCount(8, $before);
+
+        // 1) исключение в dirty->add: таблицы «грязных» нет
+        $ddl = (string) ($db->fetchOne("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'b_tasksync_dirty'")['sql'] ?? '');
+        $db->execute('DROP TABLE b_tasksync_dirty');
+        $r = (new Retention($p->a->node))->run();
+        self::assertSame(0, $r['trimmed']);
+        self::assertNotNull($r['error'], 'сбой виден в итоге прогона');
+        self::assertSame($before, $payloads(), 'payload не стёрт, trimmed не поставлен');
+        $db->execute($ddl);
+
+        // 2) сбой между шагами: «грязный» уже записан, урезание падает — откат обоих
+        $db->execute("CREATE TRIGGER fail_trim BEFORE UPDATE ON b_tasksync_outbox WHEN NEW.STATUS = 'trimmed' BEGIN SELECT RAISE(ABORT, 'сбой между шагами'); END");
+        $r = (new Retention($p->a->node))->run();
+        self::assertSame(0, $r['trimmed']);
+        self::assertStringContainsString('сбой между шагами', (string) $r['error']);
+        self::assertSame($before, $payloads());
+        self::assertSame([], $p->a->node->dirty->all(), '«грязный» откатан вместе с урезанием');
+        $db->execute('DROP TRIGGER fail_trim');
+
+        // 3) повторный прогон после сбоя доводит дело
+        $r = (new Retention($p->a->node))->run();
+        self::assertSame(3, $r['trimmed']);
+        self::assertNull($r['error']);
+        self::assertSame(3, $p->a->node->outbox->countByStatus()[SqlOutbox::TRIMMED] ?? 0);
+        self::assertEqualsCanonicalizing([$p->a->guidOf($ids[0]), $p->a->guidOf($ids[1]), $p->a->guidOf($ids[2])], array_column($p->a->node->dirty->all(), 'guid'));
+        self::assertSame(3, \count(array_filter($payloads(), static fn(array $x): bool => !$x[1])), 'payload стёрт ровно у урезанных');
+    }
+
+    public function testUnfrozenDeleteIsRolledBackWithDirtyOnFailure(): void
+    {
+        $p = new Pair();
+        $p->toB->down = true;
+        for ($i = 1; $i <= 8; ++$i) {
+            $p->a->notes->add('без заморозки ' . $i); // seq ещё нет: урезание = DELETE
+        }
+        $p->a->node->limits = new OutboxLimits(maxRows: 5);
+        $db = $p->a->db;
+        $db->execute("CREATE TRIGGER fail_delete BEFORE DELETE ON b_tasksync_outbox BEGIN SELECT RAISE(ABORT, 'сбой удаления'); END");
+        $r = (new Retention($p->a->node))->run();
+        self::assertSame(0, $r['trimmed']);
+        self::assertSame(8, (int) ($db->fetchOne('SELECT COUNT(*) AS N FROM b_tasksync_outbox')['N'] ?? 0), 'строки на месте');
+        self::assertSame([], $p->a->node->dirty->all());
+        $db->execute('DROP TRIGGER fail_delete');
+        $r = (new Retention($p->a->node))->run();
+        self::assertSame(3, $r['trimmed']);
+        self::assertSame(5, (int) ($db->fetchOne('SELECT COUNT(*) AS N FROM b_tasksync_outbox')['N'] ?? 0));
+        self::assertCount(3, $p->a->node->dirty->all());
     }
 
     public function testRetentionByAgeAndHousekeeping(): void

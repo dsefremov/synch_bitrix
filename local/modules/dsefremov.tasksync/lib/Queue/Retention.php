@@ -21,7 +21,7 @@ final class Retention
 
     public function __construct(private readonly Node $node) {}
 
-    /** @return array{trimmed: int, purged: int} */
+    /** @return array{trimmed: int, purged: int, error: string|null} error — урезание прервано сбоем (ничего не потеряно) */
     public function run(): array
     {
         $now = $this->node->now();
@@ -30,6 +30,7 @@ final class Retention
         $this->warn($usage, $now);
 
         $trimmed = 0;
+        $error = null;
         $overRows = $usage['rows'] - $limits->maxRows;
         $overBytes = $usage['bytes'] - $limits->maxBytes;
         $tooOld = $usage['oldest'] !== null && $usage['oldest'] < $now - $limits->maxAgeSeconds;
@@ -39,11 +40,26 @@ final class Retention
                 if (!$old && $overRows <= 0 && $overBytes <= 0) {
                     break; // кандидаты по возрастанию ID: дальше только свежие, лимиты соблюдены
                 }
-                $entry = $this->node->outbox->trim($c['id'], $now);
-                if ($entry === null) {
+                // одна транзакция: сначала GUID в «грязные», потом урезание; сбой — откат обоих, payload цел
+                try {
+                    $done = $this->node->db->transaction(function () use ($c, $now): bool {
+                        $entry = $this->node->outbox->get($c['id']);
+                        if ($entry === null) {
+                            return false;
+                        }
+                        $this->node->dirty->add($entry->guid, $entry->entityType, SqlDirtyList::REASON_OVERFLOW, $now);
+                        $this->node->outbox->trim($c['id'], $now);
+
+                        return true;
+                    });
+                } catch (\Throwable $e) {
+                    // урезание остановлено до следующего прогона; отправка и остальная работа воркера идут
+                    $error = sprintf('outbox #%d: урезание отменено (%s)', $c['id'], $e->getMessage());
+                    break;
+                }
+                if (!$done) {
                     continue;
                 }
-                $this->node->dirty->add($entry->guid, $entry->entityType, SqlDirtyList::REASON_OVERFLOW, $now);
                 --$overRows;
                 $overBytes -= $c['bytes'];
                 ++$trimmed;
@@ -61,7 +77,7 @@ final class Retention
             }
         }
 
-        return ['trimmed' => $trimmed, 'purged' => $this->node->outbox->purge($now)];
+        return ['trimmed' => $trimmed, 'purged' => $this->node->outbox->purge($now), 'error' => $error];
     }
 
     /** @param array{rows: int, bytes: int, oldest: int|null} $usage */
