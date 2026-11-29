@@ -82,3 +82,17 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 
 Остановить/запустить: `cd /workspace/b24-stands/b24a && docker compose stop|start`.
 Пароль администратора портала (логин `admin`): `/workspace/b24-stands/<стенд>/.bx-admin-password`.
+
+## Ядро синхронизации на стендах (этап 2)
+
+| Скрипт | Что делает |
+|---|---|
+| `stands/pair.sh b24a b24b [key_id]` | общий ключ HMAC (вне репозитория, `$STANDS_DIR/pair/<id>.secret`, 0600) и `/bitrix/.settings_extra.php` обоих стендов: узел, пир, `https://<пир>.test`, ключи, IP php/cron пира в сети `b24sync`. Ротация: `SIGN_KEY=k1 pair.sh a b k2` → `pair.sh a b k2` → `PAIR_DROP=k1 pair.sh a b k2` |
+| `stands/cron.sh b24a b24b` | воркер раз в минуту из cron-контейнера (агенты из `cron_events.php` на main 26.150 не выполняются; запись живёт в контейнере) |
+| `stands/worker.sh <стенд> [--hello]` | один прогон воркера вручную |
+| `stands/stub.sh <стенд> add/update/delete/echo/state/caps/replay/reset` | заметки-заглушки `stub_note` и состояние реестра, очередей, курсоров, журнала конфликтов (JSON) |
+| `stands/e2e-stub.sh` | сквозной сценарий: доставка в обе стороны, эхо, сжатие, конфликт, недоступность пира, повторная доставка, удаление против правки, hello, ротация ключа |
+| `stands/transport-check.sh <стенд>` | коды ответа пира на неподписанные, испорченные, старые, повторные и HTTP-запросы |
+
+Порядок после пересборки стендов: `module.sh <стенд> install` (оба) → `pair.sh b24a b24b` → `stub.sh <стенд> state`
+(включает заглушку) → `cron.sh b24a b24b` или `e2e-stub.sh`.

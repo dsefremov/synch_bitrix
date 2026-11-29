@@ -48,4 +48,12 @@ final class ModuleLayoutTest extends TestCase
     {
         self::assertDirectoryDoesNotExist(__DIR__ . '/../../bitrix');
     }
+
+    public function testModuleSettingsDeclareOnlyControllers(): void
+    {
+        $settings = require \dirname(__DIR__, 2) . '/local/modules/dsefremov.tasksync/.settings.php';
+        self::assertIsArray($settings);
+        self::assertSame(['controllers'], array_keys($settings), 'секреты — только в /bitrix/.settings_extra.php портала');
+        self::assertSame(['value' => ['defaultNamespace' => '\\Dsefremov\\Tasksync\\Bitrix\\Controller'], 'readonly' => true], $settings['controllers']);
+    }
 }

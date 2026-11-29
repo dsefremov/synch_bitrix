@@ -3,5 +3,8 @@ parameters:
     paths:
         - local/modules/dsefremov.tasksync/lib
         - tests
+    excludePaths:
+        # адаптеры к ядру Битрикс (D7 Connection, Controller, Event): проверяются php -l и на стендах
+        - local/modules/dsefremov.tasksync/lib/Bitrix
     # install/index.php, options.php, include.php зависят от ядра Битрикс (его нет в репозитории):
     # для них в CI только php -l; полноценная проверка — установкой модуля на стендах.
