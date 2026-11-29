@@ -43,6 +43,7 @@ use Dsefremov\Tasksync\Transport\TransportConfig;
  */
 final class ServiceFactory
 {
+    public const RECONCILE_LOCK = 'tasksync_reconcile';
     public const EVENT_COLLECT_HANDLERS = 'OnTaskSyncCollectHandlers';
 
     private static ?self $instance = null;
@@ -152,5 +153,61 @@ final class ServiceFactory
     public function peerClient(): CurlPeerClient
     {
         return new CurlPeerClient($this->config);
+    }
+
+    /** Первичная выгрузка и решения по неоднозначным парам — общий вход для CLI (cli/initial.php) и админки */
+    public function initialSync(): \Dsefremov\Tasksync\Initial\InitialSync
+    {
+        return new \Dsefremov\Tasksync\Initial\InitialSync(
+            $this->node,
+            new \Dsefremov\Tasksync\Bitrix\Initial\BitrixLocalInventory($this->db),
+            new \Dsefremov\Tasksync\Bitrix\Initial\BitrixUfProbe($this->db),
+            $this->peerClient(),
+        );
+    }
+
+    /**
+     * Сверка по хэшам (#30) под блокировкой БД tasksync_reconcile (общая с cli/reconcile.php): параллельный запуск
+     * из cron, CLI и админки исключён. Отдельный процесс от воркера — живую отправку не блокирует.
+     *
+     * @return array<string, mixed>
+     */
+    public function reconcile(bool $dryRun, string $trigger): array
+    {
+        $connection = \Bitrix\Main\Application::getConnection();
+        if (!$connection->lock(self::RECONCILE_LOCK, 0)) {
+            throw new \RuntimeException('сверка уже идёт (блокировка ' . self::RECONCILE_LOCK . ')');
+        }
+        try {
+            return (new \Dsefremov\Tasksync\Sync\Reconcile($this->node, $this->peerClient()))->run($dryRun, $trigger);
+        } finally {
+            $connection->unlock(self::RECONCILE_LOCK);
+        }
+    }
+
+    /** Время ночной сверки «ЧЧ:ММ» (опция reconcile_at, пусто — выключена) */
+    public static function reconcileAt(): string
+    {
+        return trim((string) Option::get(Module::ID, 'reconcile_at', '03:30'));
+    }
+
+    /** @return array<string, mixed> состояние пары (#31) — страница статуса и cli/status.php */
+    public function pairStatus(): array
+    {
+        $status = (new \Dsefremov\Tasksync\Admin\PairStatus($this->node))->collect(array_values(array_filter([self::epochMarkerWarning()])));
+        $status['reconcile_at'] = self::reconcileAt();
+        $status['dependency_request_minutes'] = intdiv($this->node->dependencyRequestAfter, 60);
+
+        return $status;
+    }
+
+    /**
+     * @param array<string, mixed>|null $status
+     *
+     * @return list<array{code: string, level: string, text: string}> алерты (#32)
+     */
+    public function alerts(?array $status = null): array
+    {
+        return \Dsefremov\Tasksync\Admin\Alerts::evaluate($status ?? $this->pairStatus(), $this->node->signalLog->since($this->node->now() - \Dsefremov\Tasksync\Admin\Alerts::WINDOW_SECONDS));
     }
 }

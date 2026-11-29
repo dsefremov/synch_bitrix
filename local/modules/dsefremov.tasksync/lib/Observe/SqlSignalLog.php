@@ -28,6 +28,8 @@ final class SqlSignalLog
     public const RESTORE_DETECTED = 'restore_detected';
     /** полная пересинхронизация применена (отчёт) */
     public const RESYNC_DONE = 'resync_done';
+    /** отказ подписанному запросу (подпись, nonce, время, IP) — не чаще раза в 10 минут (ARCH 3.13.8) */
+    public const AUTH_FAILED = 'auth_failed';
     /** сверка по хэшам нашла расхождения (#30) */
     public const RECONCILE_DIFF = 'reconcile_diff';
     public const GAP_RECEIVED = 'gap_received';
@@ -62,6 +64,21 @@ final class SqlSignalLog
             . ' ORDER BY ID DESC LIMIT ' . max(1, $limit);
         $out = [];
         foreach ($this->db->fetchAll($sql, $code === null ? [] : [$code]) as $row) {
+            $out[] = ['code' => (string) $row['CODE'], 'level' => (string) $row['LEVEL'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Сигналы не старше $since (новые первыми) — для алертов
+     *
+     * @return list<array{code: string, level: string, message: string, at: int}>
+     */
+    public function since(int $since, int $limit = 500): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT CODE, LEVEL, MESSAGE, CREATED_AT FROM b_tasksync_signal WHERE CREATED_AT >= ? ORDER BY ID DESC LIMIT ' . max(1, $limit), [$since]) as $row) {
             $out[] = ['code' => (string) $row['CODE'], 'level' => (string) $row['LEVEL'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
         }
 

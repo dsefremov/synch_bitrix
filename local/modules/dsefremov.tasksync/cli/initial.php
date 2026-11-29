@@ -25,11 +25,8 @@ define('BX_CRONTAB', true);
 require $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/main/include/prolog_before.php';
 
 use Bitrix\Main\Loader;
-use Dsefremov\Tasksync\Bitrix\Initial\BitrixLocalInventory;
-use Dsefremov\Tasksync\Bitrix\Initial\BitrixUfProbe;
 use Dsefremov\Tasksync\Bitrix\Install\PortalMigration;
 use Dsefremov\Tasksync\Bitrix\ServiceFactory;
-use Dsefremov\Tasksync\Initial\InitialSync;
 use Dsefremov\Tasksync\Initial\SqlInitialStore;
 
 Loader::includeModule('dsefremov.tasksync') || exit(1);
@@ -53,8 +50,7 @@ $types = $opt('type') === null ? null : array_values(array_filter(array_map('tri
 try {
     PortalMigration::runIfBehind();
     $services = ServiceFactory::get();
-    $db = $services->db;
-    $sync = new InitialSync($services->node, new BitrixLocalInventory($db), new BitrixUfProbe($db), $services->peerClient());
+    $sync = $services->initialSync();
     $report = match ($command) {
         'hold' => (static function () use ($sync): array {
             $sync->hold(true);

@@ -9,6 +9,7 @@ use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
 use Dsefremov\Tasksync\Guid\Uuid;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Sync\Endpoint;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Tests\Support\FakeTime;
@@ -80,6 +81,8 @@ final class EndpointTest extends TestCase
         $r = $endpoint->handle($action, $method, $path, Signer::headers('k1', Pair::SECRET, $method, $path, $body, $now), $body, '192.0.2.1', true, $now);
         self::assertSame(403, $r['status'], 'IP вне списка');
         self::assertSame($before, $this->state($n), $action . ': без подписи ничего не изменилось');
+
+        self::assertCount(1, $n->node->signalLog->recent(10, SqlSignalLog::AUTH_FAILED), 'пять отказов — один сигнал (не чаще раза в 10 минут)');
 
         $r = $endpoint->handle($action, $method, $path, Signer::headers('k1', Pair::SECRET, $method, $path, $body, $now), $body, '10.10.11.5', true, $now);
         self::assertSame(200, $r['status'], $action . ': с подписью работает');
@@ -207,8 +210,9 @@ final class EndpointTest extends TestCase
             'inbox' => $n->db->fetchAll('SELECT EVENT_ID FROM b_tasksync_inbox'),
             'guid' => $n->db->fetchAll('SELECT ID FROM b_tasksync_guid'),
             'notes' => $n->notes->all(),
-            'cursors' => $n->db->fetchAll('SELECT NAME, VALUE FROM b_tasksync_cursor ORDER BY NAME'),
-            'signals' => $n->db->fetchAll('SELECT ID FROM b_tasksync_signal'),
+            // отказ подписи пишет только троттлинговый алерт auth_failed (ARCH 3.13.8) — остальное не меняется
+            'cursors' => $n->db->fetchAll("SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME <> 'auth_failed_signalled' ORDER BY NAME"),
+            'signals' => $n->db->fetchAll("SELECT ID FROM b_tasksync_signal WHERE CODE <> 'auth_failed'"),
             'acked' => $n->node->cursors->get(Node::cursor('peer_acked_seq', 'b24a')),
         ];
     }

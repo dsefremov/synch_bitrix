@@ -9,6 +9,8 @@ use Dsefremov\Tasksync\Db\Db;
 /**
  * Журнал прогонов сверки и пересинхронизации (b_tasksync_run, #30, ARCH 3.13.7 п. 4): кто запустил (cron, cli, admin),
  * dry-run, итог, число расхождений, отчёт. По нему же — «когда была последняя ночная сверка» для расписания и админки.
+ *
+ * @phpstan-type Run array{id: int, kind: string, triggered_by: string, dry_run: bool, status: string, differ: int, report: array<mixed>|null, error: string|null, started_at: int, finished_at: int|null}
  */
 final class RunLog
 {
@@ -30,7 +32,7 @@ final class RunLog
         return $this->db->lastInsertId();
     }
 
-    /** @param array<string, mixed> $report */
+    /** @param array<mixed> $report */
     public function finish(int $id, int $differ, array $report, int $now): void
     {
         $this->db->execute(
@@ -56,7 +58,7 @@ final class RunLog
     }
 
     /**
-     * @return list<array{id: int, kind: string, triggered_by: string, dry_run: bool, status: string, differ: int, report: array<mixed>|null, error: string|null, started_at: int, finished_at: int|null}>
+     * @return list<Run>
      */
     public function recent(int $limit = 20, ?string $kind = null): array
     {

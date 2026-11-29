@@ -4,6 +4,11 @@
 // снимок задачи в outbox (неизменённые отсекает проверка эха) и сверка чек-листов (удаления без событий).
 //   30 3 * * * php -f /home/bitrix/www/local/modules/dsefremov.tasksync/cli/reconcile.php
 // --full — все задачи из реестра; --task=ID — одна задача. Курсор — b_tasksync_cursor reconcile:tasks_since.
+//
+// Сверка по хэшам (#30, ARCH 3.13.7): --hashes [--dry-run] — сравнить корзины хэшей с пиром, расхождения — в «грязные»
+// (догонка обычным путём); --hashes --if-due — ночная по расписанию (опция reconcile_at «ЧЧ:ММ», пусто — выключена):
+// из cron раз в минуту (stands/cron.sh), запускается раз в сутки после указанного времени. Отдельный процесс и
+// блокировка tasksync_reconcile — живую отправку воркера не блокирует. Итог — JSON, журнал — b_tasksync_run.
 declare(strict_types=1);
 
 if (PHP_SAPI !== 'cli') {
@@ -24,8 +29,26 @@ use Bitrix\Main\Loader;
 use Dsefremov\Tasksync\Bitrix\ServiceFactory;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 
-$opts = getopt('', ['full', 'task:']);
+$opts = getopt('', ['full', 'task:', 'hashes', 'dry-run', 'if-due']);
 Loader::includeModule('dsefremov.tasksync') || exit(1);
+if (isset($opts['hashes'])) {
+    try {
+        \Dsefremov\Tasksync\Bitrix\Install\PortalMigration::runIfBehind();
+        $s = ServiceFactory::get();
+        if (isset($opts['if-due'])) {
+            $last = (new \Dsefremov\Tasksync\Sync\RunLog($s->db))->lastStarted(\Dsefremov\Tasksync\Sync\RunLog::KIND_RECONCILE);
+            if (!\Dsefremov\Tasksync\Sync\Reconcile::due(ServiceFactory::reconcileAt(), time(), $last)) {
+                exit(0);
+            }
+        }
+        $report = $s->reconcile(isset($opts['dry-run']), isset($opts['if-due']) ? 'cron' : 'cli');
+        echo date('H:i:s'), ' reconcile-hashes ', $s->node->nodeId, ' ', json_encode($report, JSON_UNESCAPED_UNICODE), "\n";
+    } catch (Throwable $e) {
+        fwrite(STDERR, date('H:i:s') . ' reconcile-hashes: ' . $e->getMessage() . "\n");
+        exit(1);
+    }
+    exit(0);
+}
 $connection = Application::getConnection();
 if (!$connection->lock('tasksync_reconcile', 0)) {
     echo "reconcile: уже запущен\n";

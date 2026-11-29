@@ -32,22 +32,33 @@ final class Resync
      *
      * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}}
      */
-    public function plan(): array
+    public function plan(string $trigger = 'cli'): array
     {
-        $diff = $this->diff();
-        $this->node->cursors->set(self::DRY_RUN_CURSOR, $this->node->now());
+        return $this->logged(true, $trigger, function (): array {
+            $diff = $this->diff();
+            $this->node->cursors->set(self::DRY_RUN_CURSOR, $this->node->now());
 
-        return $diff['report'];
+            return $diff['report'];
+        });
     }
 
     /**
      * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}, sent_here: int, sent_peer: int}
      */
-    public function apply(bool $force = false): array
+    public function apply(bool $force = false, string $trigger = 'cli'): array
     {
         if (!$force && $this->node->cursors->get(self::DRY_RUN_CURSOR) < $this->node->now() - self::DRY_RUN_TTL) {
             throw new \RuntimeException('сначала dry-run (cli/resync.php plan) и просмотр отчёта: применение — не позже часа после него, иначе --force');
         }
+
+        return $this->logged(false, $trigger, fn(): array => $this->applyNow());
+    }
+
+    /**
+     * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}, sent_here: int, sent_peer: int}
+     */
+    private function applyNow(): array
+    {
         $diff = $this->diff();
         $here = $this->node->cursors->get('out_seq');
         $begin = $this->peer(['phase' => 'begin', 'cut' => $here, 'restore_epoch' => RestoreEpoch::ensure($this->node)]);
@@ -185,11 +196,43 @@ final class Resync
      */
     private function diff(): array
     {
-        if ($this->node->nodeId !== $this->node->primaryNode) {
-            throw new \RuntimeException(sprintf('здесь стенд 2 (%s): полную пересинхронизацию запускайте на стенде 1 (%s) — там cli/resync.php plan, затем apply', $this->node->nodeId, $this->node->primaryNode));
-        }
+        self::assertPrimary($this->node);
 
         return (new HashCompare($this->node, $this->client))->compare();
+    }
+
+    /** Пересинхронизация — только со стенда 1 (ADR-027); на стенде 2 — отказ с подсказкой (CLI и админка) */
+    public static function assertPrimary(Node $node): void
+    {
+        if ($node->nodeId !== $node->primaryNode) {
+            throw new \RuntimeException(sprintf('здесь стенд 2 (%s): полную пересинхронизацию запускайте на стенде 1 (%s) — там cli/resync.php plan, затем apply', $node->nodeId, $node->primaryNode));
+        }
+    }
+
+    /**
+     * Прогон в журнал b_tasksync_run (#30): отказ стенда 2 — до записи, ошибка — failed.
+     *
+     * @template T of array{totals: array{differ: int, buckets_differ: int}}
+     *
+     * @param callable(): T $fn
+     *
+     * @return T
+     */
+    private function logged(bool $dryRun, string $trigger, callable $fn): array
+    {
+        self::assertPrimary($this->node);
+        $log = new RunLog($this->node->db);
+        $id = $log->start(RunLog::KIND_RESYNC, $trigger, $dryRun, $this->node->now());
+        try {
+            $report = $fn();
+            $log->finish($id, $report['totals']['differ'], $report, $this->node->now());
+
+            return $report;
+        } catch (\Throwable $e) {
+            $log->fail($id, $e->getMessage(), $this->node->now());
+
+            throw $e;
+        }
     }
 
     /**

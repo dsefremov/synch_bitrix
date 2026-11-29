@@ -259,6 +259,27 @@ final class InitialSyncTest extends TestCase
         self::assertSame(SqlInbox::APPLIED, $this->p->b->node->inbox->latestStatusForGuid($t4));
     }
 
+    public function testAllDistinctResolvesEveryOpenPairAtOnce(): void
+    {
+        $this->primaryPhase();
+        $this->secondaryApply();
+        $this->p->sync(15);
+        $t4 = $this->guidA(TaskHandler::TYPE, $this->ia['t4']);
+        self::assertSame(SqlInitialStore::OPEN, $this->p->b->node->initial->candidate(TaskHandler::TYPE, $t4)['status'] ?? null);
+
+        self::assertSame(0, $this->b->resolveAllDistinct('group')['decided'], 'фильтр по типу');
+        $open = \count($this->p->b->node->initial->candidates(SqlInitialStore::OPEN));
+        $report = $this->b->resolveAllDistinct();
+        self::assertSame($open, $report['decided'], 'все открытые');
+        self::assertSame([], $this->p->b->node->initial->candidates(SqlInitialStore::OPEN));
+        $this->b->stamp();
+        $this->b->export();
+        $this->p->advance(61);
+        $this->p->sync(15);
+        self::assertCount(7, $this->p->a->tasks->rows, 'оба «Дубля» стенда 2 — отдельные задачи');
+        self::assertCount(7, $this->p->b->tasks->rows, '+ «Дубль» стенда 1 — отдельной задачей');
+    }
+
     public function testLocalGuidOfSecondaryBecomesAliasOfPrimaryGuid(): void
     {
         // модуль на стенде 2 уже успел выдать задаче свой GUID (ADR-017: он уступает GUID стенда 1)
