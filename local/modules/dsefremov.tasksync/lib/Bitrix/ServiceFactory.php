@@ -7,14 +7,33 @@ namespace Dsefremov\Tasksync\Bitrix;
 use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
+use Bitrix\Main\Loader;
+use Dsefremov\Tasksync\Bitrix\Disk\FileGatewayBitrix;
+use Dsefremov\Tasksync\Bitrix\Im\ChatGatewayBitrix;
+use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
+use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
+use Dsefremov\Tasksync\Bitrix\Tasks\GroupGatewayBitrix;
+use Dsefremov\Tasksync\Bitrix\Tasks\UserGatewayBitrix;
 use Dsefremov\Tasksync\Clock\SystemTimeSource;
+use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
+use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
 use Dsefremov\Tasksync\Entity\Stub\NoteStore;
+use Dsefremov\Tasksync\Entity\Task\TaskHandler;
+use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Module;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
+use Dsefremov\Tasksync\Queue\SqlFileJobs;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
+use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Transport\CurlPeerClient;
+use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
 use Dsefremov\Tasksync\Transport\SqlNonceStore;
 use Dsefremov\Tasksync\Transport\TransportConfig;
@@ -35,6 +54,8 @@ final class ServiceFactory
     public readonly Node $node;
     public readonly ChangeRecorder $recorder;
     public ?NoteStore $stubNotes = null;
+    /** сверка чек-листов (#23): по активности задачи и ночью; null — задачи не синхронизируются */
+    public ?ChecklistReconciler $checklists = null;
 
     private function __construct()
     {
@@ -51,10 +72,40 @@ final class ServiceFactory
         (new Event(Module::ID, self::EVENT_COLLECT_HANDLERS, ['registry' => $this->handlers]))->send();
 
         $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
+        $this->node->actAs = ActingUser::run(...);
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };
+        // задачи, пользователи, группы (#20–#22): после узла — обработчикам нужен реестр GUID
+        if (Option::get(Module::ID, 'enable_task_sync', 'Y') === 'Y' && Loader::includeModule('tasks') && Loader::includeModule('socialnetwork')) {
+            $refs = new NodeRefs($this->node);
+            $limit = (int) Option::get(Module::ID, 'autocreate_user_limit', (string) AutocreateLimit::DEFAULT_LIMIT);
+            $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit, $this->node->bumpDepsEpoch(...))));
+            $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
+            $taskGateway = new ClassicTaskGateway();
+            $this->handlers->register(new TaskHandler($taskGateway, $refs));
+            if (Loader::includeModule('disk')) {
+                // #25: лимит файла — 100 МБ по умолчанию (опция max_file_size_mb); содержимое — по подписанной ссылке пира
+                $maxMb = (int) Option::get(Module::ID, 'max_file_size_mb', (string) intdiv(FileHandler::DEFAULT_MAX_BYTES, 1024 * 1024));
+                $this->handlers->register(new FileHandler(new FileGatewayBitrix(), new PeerFileFetcher(
+                    fn(): CurlPeerClient => $this->peerClient(),
+                    static fn(): int => time(),
+                ), max(1, $maxMb) * 1024 * 1024));
+            }
+            if (Loader::includeModule('im')) {
+                $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(function (string $line): void {
+                    $this->node->signal(SqlSignalLog::CHAT_FILE_COPY, $line); // уровень info; в журнал портала — через signalSink
+                }), $taskGateway, $refs, $this->node->owners, fn(string $guid): bool => ($this->node->fileJobs->find($guid)['status'] ?? null) === SqlFileJobs::PENDING));
+            }
+            $checklistGateway = new ChecklistGatewayBitrix();
+            $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners, function (string $key, string $message): void {
+                $this->node->signalOnce($key, ChecklistHandler::SIGNAL_PARENT_CHANGED, $message);
+            }));
+        }
         $this->recorder = new ChangeRecorder($this->node);
+        if (isset($checklistGateway)) {
+            $this->checklists = new ChecklistReconciler($this->node, $this->recorder, $checklistGateway, $this->node->owners);
+        }
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',

@@ -82,6 +82,11 @@ final class NoteHandler implements EntityHandler
         }
     }
 
+    public function setFields(): array
+    {
+        return ['TAGS'];
+    }
+
     public function restore(int $localId): bool
     {
         return $this->store->restore($localId);

@@ -26,6 +26,13 @@ final class LoopbackClient implements PeerClient
     /** @var list<string> */
     public array $bodies = [];
     public ?string $tamper = null;
+    /** испортить скачиваемое содержимое (проверка sha256 у получателя) */
+    public bool $corruptDownloads = false;
+    public int $downloads = 0;
+    /** @var (\Closure(): void)|null проверка в момент скачивания (например, что транзакция получателя закрыта) */
+    public ?\Closure $onDownload = null;
+    /** ответ пира на скачивание вместо файла (503 — пир недоступен, 404 — нет файла) */
+    public ?int $downloadStatus = null;
 
     public function __construct(
         private readonly TestNode $peer,
@@ -59,5 +66,36 @@ final class LoopbackClient implements PeerClient
         array_push($this->log, ...$endpoint->log);
 
         return new PeerResponse($result['status'], (string) json_encode($result['body']));
+    }
+
+    public function download(string $action, array $query, string $destPath, int $maxBytes): PeerResponse
+    {
+        $this->actions[] = $action;
+        if ($this->down) {
+            return new PeerResponse(0, '', 'Connection refused');
+        }
+        $path = CurlPeerClient::PATH . $action . '&' . http_build_query($query);
+        $now = intdiv($this->peer->time->ms, 1000);
+        $headers = Signer::headers($this->keyId, $this->secret, 'GET', $path, '', $now);
+        $endpoint = new Endpoint($this->peer->node, $this->verifier);
+        $result = $endpoint->handle($action, 'GET', $path, $headers, '', $this->fromIp, true, $now);
+        array_push($this->log, ...$endpoint->log);
+        if (!isset($result['file'])) {
+            return new PeerResponse($result['status'], (string) json_encode($result['body']));
+        }
+        if (filesize($result['file']) > $maxBytes) {
+            return new PeerResponse(413, '', 'больше лимита');
+        }
+        if ($this->onDownload !== null) {
+            ($this->onDownload)();
+        }
+        if ($this->downloadStatus !== null) {
+            return new PeerResponse($this->downloadStatus, '', 'HTTP ' . $this->downloadStatus);
+        }
+        ++$this->downloads;
+        $content = (string) file_get_contents($result['file']);
+        file_put_contents($destPath, $this->corruptDownloads ? strrev($content) . 'x' : $content);
+
+        return new PeerResponse(200, '');
     }
 }

@@ -22,7 +22,8 @@ final class ChangeRecorder
 
     public function __construct(private readonly Node $node) {}
 
-    public function onLocalChange(string $entityType, int $localId, string $op = Envelope::OP_UPSERT): string
+    /** @param int|null $actorId локальный ID автора изменения (ADR-018): на пире изменение применится от его имени */
+    public function onLocalChange(string $entityType, int $localId, string $op = Envelope::OP_UPSERT, ?int $actorId = null): string
     {
         if (SyncContext::isApplying()) {
             return self::SUPPRESSED;
@@ -33,14 +34,14 @@ final class ChangeRecorder
         $handler = $this->node->handlers->get($entityType);
         $now = $this->node->now();
 
-        return $this->node->db->transaction(function () use ($entityType, $localId, $op, $handler, $now): string {
+        return $this->node->db->transaction(function () use ($entityType, $localId, $op, $handler, $now, $actorId): string {
             if ($op === Envelope::OP_DELETE) {
                 $record = $this->node->registry->findByLocal($entityType, $localId);
                 if ($record === null || $record->isDeleted()) {
                     return self::IGNORED;
                 }
                 $this->node->registry->markDeleted($record->guid, $this->node->clock->now());
-                $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_DELETE, $now);
+                $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_DELETE, $now, $actorId);
 
                 return self::RECORDED;
             }
@@ -49,7 +50,7 @@ final class ChangeRecorder
                 return self::IGNORED;
             }
             if ($op === Envelope::OP_RESTORE) {
-                return $this->recordRestore($entityType, $localId, $snapshot, $now);
+                return $this->recordRestore($entityType, $localId, $snapshot, $handler->setFields(), $now, $actorId);
             }
             $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
             if ($record->isDeleted()) {
@@ -59,8 +60,8 @@ final class ChangeRecorder
             if ($this->node->state->get($record->guid)->lastSyncedHash === self::fingerprint($snapshot)) {
                 return self::ECHO;
             }
-            self::stampChangedFields($this->node, $record->guid, $snapshot);
-            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $now);
+            self::stampChangedFields($this->node, $record->guid, $snapshot, $handler->setFields());
+            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $now, $actorId);
 
             return self::RECORDED;
         });
@@ -71,15 +72,16 @@ final class ChangeRecorder
      * метку восстановления — состояние после restore утверждается заново, а не «устаревает».
      *
      * @param array<string, mixed> $snapshot
+     * @param list<string>         $setFields
      */
-    private function recordRestore(string $entityType, int $localId, array $snapshot, int $now): string
+    private function recordRestore(string $entityType, int $localId, array $snapshot, array $setFields, int $now, ?int $actorId = null): string
     {
         $record = $this->node->registry->findByLocal($entityType, $localId);
         if ($record === null || !$record->isDeleted()) {
             // не было надгробия — обычная правка
             $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
-            self::stampChangedFields($this->node, $record->guid, $snapshot);
-            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $now);
+            self::stampChangedFields($this->node, $record->guid, $snapshot, $setFields);
+            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $now, $actorId);
 
             return self::RECORDED;
         }
@@ -87,9 +89,13 @@ final class ChangeRecorder
         $this->node->registry->restore($record->guid, $hlc);
         $known = $this->node->state->fields($record->guid);
         foreach ($snapshot as $field => $value) {
+            if (\in_array($field, $setFields, true)) {
+                $value = SetMerge::normalize($value);
+                SetMerge::stamp($this->node, $record->guid, $field, $value);
+            }
             $this->node->state->saveField($record->guid, $field, new FieldVersion(FieldVersion::hash($value), $hlc, $known[$field]->hlc ?? null));
         }
-        $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_RESTORE, $now);
+        $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_RESTORE, $now, $actorId);
 
         return self::RECORDED;
     }
@@ -103,14 +109,20 @@ final class ChangeRecorder
     }
 
     /**
-     * Новая метка HLC полям, значение которых отличается от FIELD_STATE.
+     * Новая метка HLC полям, значение которых отличается от FIELD_STATE. Поля-множества дополнительно
+     * получают «добавить»/«убрать» по элементам (ADR-015), их хеш считается по каноническому порядку.
      *
      * @param array<string, mixed> $snapshot
+     * @param list<string>         $setFields
      */
-    public static function stampChangedFields(Node $node, string $guid, array $snapshot): void
+    public static function stampChangedFields(Node $node, string $guid, array $snapshot, array $setFields = []): void
     {
         $known = $node->state->fields($guid);
         foreach ($snapshot as $field => $value) {
+            if (\in_array($field, $setFields, true)) {
+                $value = SetMerge::normalize($value);
+                SetMerge::stamp($node, $guid, $field, $value);
+            }
             $hash = FieldVersion::hash($value);
             $previous = $known[$field] ?? null;
             if ($previous?->valueHash !== $hash) {

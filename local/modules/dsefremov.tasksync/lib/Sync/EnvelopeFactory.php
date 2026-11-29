@@ -47,11 +47,13 @@ final class EnvelopeFactory
             $fields = [];
             if ($snapshot !== null) {
                 // правки мимо событий (прямые записи) тоже получают метку
-                ChangeRecorder::stampChangedFields($node, $record->guid, $snapshot);
+                $setFields = $handler->setFields();
+                ChangeRecorder::stampChangedFields($node, $record->guid, $snapshot, $setFields);
                 $versions = $node->state->fields($record->guid);
                 ksort($snapshot);
                 foreach ($snapshot as $field => $value) {
-                    $fields[$field] = ['v' => $value, 'hlc' => $versions[$field]->hlc];
+                    // множество уходит состояниями элементов, а не списком (ADR-015)
+                    $fields[$field] = ['v' => \in_array($field, $setFields, true) ? SetMerge::states($node, $record->guid, $field) : $value, 'hlc' => $versions[$field]->hlc];
                 }
                 $hlc = $node->clock->now();
                 if ($op === Envelope::OP_RESTORE) {
@@ -61,6 +63,8 @@ final class EnvelopeFactory
                 }
             } else {
                 $hlc = $record->hlcDeleted ?? $node->clock->now();
+                // метка удаления в op_key: повторное удаление после restore — новая операция, а не дубль
+                $ref = ['deleted_hlc' => (string) $hlc];
             }
             $version = $state->localVersion + 1;
             $node->state->save($record->guid, new SyncState(
@@ -68,6 +72,8 @@ final class EnvelopeFactory
                 $state->peerVersionSeen,
                 $snapshot === null ? $state->lastSyncedHash : ChangeRecorder::fingerprint($snapshot),
             ));
+            // автор изменения (ADR-018): GUID пользователя; неизвестного пир заменит техническим пользователем
+            $actor = $entry->actorId === null ? null : (new NodeRefs($node))->guidOf('user', $entry->actorId);
             $seq = $node->cursors->next('out_seq');
             $envelope = new Envelope(
                 Uuid::v4(),
@@ -85,6 +91,7 @@ final class EnvelopeFactory
                 $snapshot === null ? [] : $handler->dependencies($snapshot),
                 [],
                 $ref,
+                $actor,
             );
 
             return $node->outbox->freeze($entry->id, $seq, $envelope, $node->now());

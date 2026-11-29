@@ -107,7 +107,7 @@ final class PairSyncTest extends TestCase
         $id = $this->p->a->notes->add('Пока сеть лежит');
         $r = $this->p->workerA->runOnce();
         self::assertSame(1, $r['retry']);
-        self::assertSame([], $this->p->workerA->runOnce() === ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'paused' => false, 'blocked' => false] ? [] : ['не ждёт паузу']);
+        self::assertSame([], $this->p->workerA->runOnce() === ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false, 'files' => 0] ? [] : ['не ждёт паузу']);
         $this->p->advance(30);
         self::assertSame(1, $this->p->workerA->runOnce()['retry'], 'вторая попытка через 30 с');
         // правка во время простоя: запись уже заморожена — идёт отдельной записью
@@ -235,7 +235,8 @@ final class PairSyncTest extends TestCase
         self::assertSame(1, $this->p->a->node->cursors->get(Node::cursor('peer_acked_seq', 'b24b')));
         self::assertSame(1, $this->p->b->node->cursors->get(Node::cursor('peer_max_seq', 'b24a')));
         self::assertSame(0, $this->p->a->node->cursors->get(Node::cursor('peer_max_seq', 'b24b')));
-        self::assertNotEmpty(array_filter($this->p->a->node->signals, static fn(string $s): bool => str_starts_with($s, 'clock_skew')));
+        self::assertSame(['clock_skew: часы пира впереди на 7000 мс (нужен NTP)'], array_values(array_unique(array_filter($this->p->a->node->signals, static fn(string $s): bool => str_starts_with($s, 'clock_skew')))));
+        self::assertSame(['clock_skew: часы пира отстают на 7000 мс (нужен NTP)'], array_values(array_unique(array_filter($this->p->b->node->signals, static fn(string $s): bool => str_starts_with($s, 'clock_skew')))), 'знак верный, число по модулю');
         self::assertFalse($this->p->workerA->helloIfDue(), 'не чаще раза в минуту');
     }
 

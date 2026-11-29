@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS b_tasksync_outbox (
     LAST_ERROR TEXT NULL,
     GAP_EVENT_ID CHAR(36) NULL,
     GAP_STATE VARCHAR(8) NULL,
+    ACTOR_ID INT UNSIGNED NULL,
+    WAITING_SINCE INT UNSIGNED NULL,
     CREATED_AT INT UNSIGNED NOT NULL,
     UPDATED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (ID),
@@ -131,6 +133,7 @@ CREATE TABLE IF NOT EXISTS b_tasksync_cursor (
 CREATE TABLE IF NOT EXISTS b_tasksync_signal (
     ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     CODE VARCHAR(32) NOT NULL,
+    LEVEL VARCHAR(8) NOT NULL DEFAULT 'warn',
     MESSAGE TEXT NOT NULL,
     CREATED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (ID),
@@ -145,4 +148,45 @@ CREATE TABLE IF NOT EXISTS b_tasksync_dirty (
     SINCE INT UNSIGNED NOT NULL,
     UPDATED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (GUID)
+);
+
+-- Состояние элементов полей-множеств (соисполнители, наблюдатели, теги): слияние по «добавить» и «убрать»,
+-- у каждого элемента своя метка HLC; PRESENT=0 — элемент убран (надгробие элемента), ARCH.md 3.3, ADR-015
+CREATE TABLE IF NOT EXISTS b_tasksync_set_state (
+    GUID BINARY(16) NOT NULL,
+    FIELD VARCHAR(64) NOT NULL,
+    ELEM_HASH CHAR(64) NOT NULL,
+    ELEM TEXT NOT NULL,
+    PRESENT TINYINT NOT NULL,
+    HLC VARCHAR(64) NOT NULL,
+    BASE_HLC VARCHAR(64) NULL,
+    PRIMARY KEY (GUID, FIELD, ELEM_HASH)
+);
+
+-- Владелец дочерней сущности (пункт чек-листа, сообщение, файл → задача): сверка удалений без событий (ADR-001)
+CREATE TABLE IF NOT EXISTS b_tasksync_owner (
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    LOCAL_ID BIGINT UNSIGNED NOT NULL,
+    OWNER_ID BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (ENTITY_TYPE, LOCAL_ID),
+    KEY ix_tasksync_owner (ENTITY_TYPE, OWNER_ID)
+);
+
+-- Очередь скачивания содержимого файлов (ADR-022): конверт файла применяется без содержимого, скачивание —
+-- после коммита воркером получателя (поток во временный файл, sha256, затем вложение). Один GUID — одна строка;
+-- LOCAL_ID задан — новая версия содержимого уже известного файла. pending → (готово: строка удаляется) | dead.
+CREATE TABLE IF NOT EXISTS b_tasksync_file_job (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    GUID BINARY(16) NOT NULL,
+    LOCAL_ID INT UNSIGNED NULL,
+    FIELDS TEXT NOT NULL,
+    STATUS VARCHAR(16) NOT NULL,
+    ATTEMPTS INT UNSIGNED NOT NULL DEFAULT 0,
+    NEXT_AT INT UNSIGNED NOT NULL DEFAULT 0,
+    LAST_ERROR TEXT NULL,
+    CREATED_AT INT UNSIGNED NOT NULL,
+    UPDATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (ID),
+    UNIQUE KEY ux_tasksync_file_job_guid (GUID),
+    KEY ix_tasksync_file_job_due (STATUS, NEXT_AT)
 );

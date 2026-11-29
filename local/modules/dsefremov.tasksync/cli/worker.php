@@ -48,8 +48,8 @@ try {
         $stats = $worker->runOnce();
         Dsefremov\Tasksync\Sync\Heartbeat::beatCron($s->node);
         $worker->helloIfDue();
-        $busy = $stats['sent'] + $stats['retry'] + $stats['failed'] + $stats['dead'] + $stats['gaps'] > 0;
-        printf("%s worker %s sent=%d retry=%d failed=%d dead=%d gaps=%d%s%s\n", date('H:i:s'), $s->node->nodeId, $stats['sent'], $stats['retry'], $stats['failed'], $stats['dead'], $stats['gaps'], $stats['paused'] ? ' paused' : '', $stats['blocked'] ? ' blocked(primary_node/hello)' : '');
+        $busy = $stats['sent'] + $stats['retry'] + $stats['failed'] + $stats['dead'] + $stats['gaps'] + $stats['files'] > 0;
+        printf("%s worker %s sent=%d retry=%d failed=%d dead=%d gaps=%d waiting=%d files=%d%s%s\n", date('H:i:s'), $s->node->nodeId, $stats['sent'], $stats['retry'], $stats['failed'], $stats['dead'], $stats['gaps'], $stats['waiting'], $stats['files'], $stats['paused'] ? ' paused' : '', $stats['blocked'] ? ' blocked(primary_node/hello)' : '');
         if ($stats['blocked'] && time() < $until) {
             sleep(5);
         }

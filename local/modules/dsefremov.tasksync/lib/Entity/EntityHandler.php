@@ -52,6 +52,14 @@ interface EntityHandler
      */
     public function apply(?int $localId, array $fields): int;
 
+    /**
+     * Поля-множества (соисполнители, наблюдатели, теги): значение — список, слияние по элементам
+     * «добавить»/«убрать», а не LWW всего списка (ARCH.md 3.3, ADR-015).
+     *
+     * @return list<string>
+     */
+    public function setFields(): array;
+
     /** Удалить локальную сущность (для задач — в корзину, ADR-003) */
     public function delete(int $localId): void;
 

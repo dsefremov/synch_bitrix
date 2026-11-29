@@ -158,6 +158,51 @@ final class SqlGuidRegistry implements GuidRegistry
         });
     }
 
+    /** Основной GUID для псевдонима (сам GUID, если он не псевдоним) */
+    public function canonical(string $guid): string
+    {
+        if (!Uuid::isValid($guid)) {
+            return $guid;
+        }
+        $alias = $this->db->fetchOne('SELECT LOWER(HEX(GUID)) AS MAIN FROM b_tasksync_guid_alias WHERE ALIAS_GUID = UNHEX(?)', [self::hex($guid)]);
+
+        return $alias === null ? $guid : Uuid::fromBinary((string) hex2bin((string) $alias['MAIN']));
+    }
+
+    /**
+     * ADR-017: локальный GUID стенда 2 уступает каноническому GUID стенда 1 (primary_node). Привязка к
+     * локальной сущности не меняется (LOCAL_ID тот же) — меняется ключ записи реестра и её состояния,
+     * прежний GUID становится псевдонимом: ссылки по нему продолжают разрешаться.
+     */
+    public function rekey(string $oldGuid, string $canonicalGuid): GuidRecord
+    {
+        return $this->db->transaction(function () use ($oldGuid, $canonicalGuid): GuidRecord {
+            $record = $this->findByGuid($oldGuid);
+            if ($record === null || $record->guid !== $oldGuid) {
+                throw new \InvalidArgumentException('GUID для смены ключа не найден в реестре');
+            }
+            if ($this->findByGuid($canonicalGuid) !== null) {
+                throw new RegistryConflictException(sprintf('GUID %s уже есть в реестре', $canonicalGuid));
+            }
+            $old = self::hex($oldGuid);
+            $new = self::hex($canonicalGuid);
+            $this->db->execute('UPDATE b_tasksync_guid SET GUID = UNHEX(?) WHERE GUID = UNHEX(?)', [$new, $old]);
+            foreach (['b_tasksync_state', 'b_tasksync_field_state', 'b_tasksync_set_state', 'b_tasksync_dirty'] as $table) {
+                $this->db->execute('DELETE FROM ' . $table . ' WHERE GUID = UNHEX(?)', [$new]);
+                $this->db->execute('UPDATE ' . $table . ' SET GUID = UNHEX(?) WHERE GUID = UNHEX(?)', [$new, $old]);
+            }
+            // ещё не замороженные записи уйдут уже с каноническим GUID; замороженные пир разрешит по псевдониму
+            $this->db->execute('UPDATE b_tasksync_outbox SET GUID = UNHEX(?) WHERE GUID = UNHEX(?) AND PAYLOAD IS NULL', [$new, $old]);
+            $this->db->execute('UPDATE b_tasksync_guid_alias SET GUID = UNHEX(?) WHERE GUID = UNHEX(?)', [$new, $old]);
+            $this->db->execute(
+                'INSERT INTO b_tasksync_guid_alias (ALIAS_GUID, GUID, CREATED_AT) VALUES (UNHEX(?), UNHEX(?), ?)',
+                [$old, $new, time()],
+            );
+
+            return new GuidRecord($canonicalGuid, $record->entityType, $record->localId, $record->originNode, $record->state, $record->hlcDeleted, $record->hlcRestored);
+        });
+    }
+
     private function insert(string $guid, string $entityType, ?int $localId, string $originNode, string $state, ?Hlc $hlcDeleted): void
     {
         $this->db->execute(

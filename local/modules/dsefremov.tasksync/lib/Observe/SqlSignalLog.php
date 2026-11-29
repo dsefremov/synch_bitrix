@@ -18,25 +18,37 @@ final class SqlSignalLog
     public const OUTBOX_DEAD = 'outbox_dead';
     public const GAP_RECEIVED = 'gap_received';
     public const PRIMARY_MISMATCH = 'primary_node_mismatch';
+    public const WAITING_DEP = 'waiting_dep';
+    public const GUID_ALIAS = 'guid_alias';
+    public const MATCH_AMBIGUOUS = 'match_ambiguous';
+    /** журнал: от чьего имени создана копия файла в чате задачи (автор или системный пользователь) */
+    public const CHAT_FILE_COPY = 'chat_file_copy';
+    /** уровень сигнала по коду: info — к сведению, warn — нужно внимание (по умолчанию) */
+    public const INFO_CODES = [self::GUID_ALIAS, self::CHAT_FILE_COPY];
 
     public function __construct(private readonly Db $db) {}
 
     public function write(string $code, string $message, int $now): void
     {
         $this->db->execute(
-            'INSERT INTO b_tasksync_signal (CODE, MESSAGE, CREATED_AT) VALUES (?, ?, ?)',
-            [$code, mb_substr($message, 0, 2000), $now],
+            'INSERT INTO b_tasksync_signal (CODE, LEVEL, MESSAGE, CREATED_AT) VALUES (?, ?, ?, ?)',
+            [$code, self::level($code), mb_substr($message, 0, 2000), $now],
         );
     }
 
-    /** @return list<array{code: string, message: string, at: int}> новые сверху */
+    public static function level(string $code): string
+    {
+        return \in_array($code, self::INFO_CODES, true) ? 'info' : 'warn';
+    }
+
+    /** @return list<array{code: string, level: string, message: string, at: int}> новые сверху */
     public function recent(int $limit = 50, ?string $code = null): array
     {
-        $sql = 'SELECT CODE, MESSAGE, CREATED_AT FROM b_tasksync_signal' . ($code === null ? '' : ' WHERE CODE = ?')
+        $sql = 'SELECT CODE, LEVEL, MESSAGE, CREATED_AT FROM b_tasksync_signal' . ($code === null ? '' : ' WHERE CODE = ?')
             . ' ORDER BY ID DESC LIMIT ' . max(1, $limit);
         $out = [];
         foreach ($this->db->fetchAll($sql, $code === null ? [] : [$code]) as $row) {
-            $out[] = ['code' => (string) $row['CODE'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
+            $out[] = ['code' => (string) $row['CODE'], 'level' => (string) $row['LEVEL'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
         }
 
         return $out;

@@ -1,0 +1,8 @@
+# Пакет установки модуля — только local/modules/dsefremov.tasksync (bin/package.sh).
+# Остальное в архив репозитория (git archive) не попадает: прототипы этапа 1, стенды, тесты, CI.
+/prototypes export-ignore
+/stands export-ignore
+/tests export-ignore
+/.github export-ignore
+/bin export-ignore
+/docs export-ignore

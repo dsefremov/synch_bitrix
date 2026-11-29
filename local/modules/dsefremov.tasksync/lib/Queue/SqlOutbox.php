@@ -22,21 +22,30 @@ final class SqlOutbox
     public const FAILED = 'failed';
     public const PARKED = 'parked';
     public const DEAD = 'dead';
+    /** получатель ждёт зависимость, которую сейчас нельзя создать (лимит автосоздания…): без расхода попыток (ADR-019) */
+    public const WAITING_DEP = 'waiting_dep';
+    public const WAITING_RECHECK_SECONDS = 3600;
+    public const WAITING_MAX_SECONDS = 7 * 86400;
     public const GAP_PENDING = 'pending';
     public const GAP_SENT = 'sent';
 
-    private const COLUMNS = 'ID, SEQ, EVENT_ID, ENTITY_TYPE, LOWER(HEX(GUID)) AS GUID_HEX, OP, PAYLOAD, STATUS, ATTEMPTS';
+    private const COLUMNS = 'ID, SEQ, EVENT_ID, ENTITY_TYPE, LOWER(HEX(GUID)) AS GUID_HEX, OP, PAYLOAD, STATUS, ATTEMPTS, ACTOR_ID';
 
     public function __construct(private readonly Db $db) {}
 
-    /** @return int ID записи (существующей при сжатии) */
-    public function enqueue(string $entityType, string $guid, string $op, int $now): int
+    /**
+     * @param int|null $actorId локальный ID пользователя — автора изменения (ADR-018)
+     *
+     * @return int ID записи (существующей при сжатии)
+     */
+    public function enqueue(string $entityType, string $guid, string $op, int $now, ?int $actorId = null): int
     {
         $hex = SqlGuidRegistry::hex($guid);
+        $actorId = $actorId !== null && $actorId > 0 ? $actorId : null;
 
-        return $this->db->transaction(function () use ($entityType, $hex, $op, $now): int {
+        return $this->db->transaction(function () use ($entityType, $hex, $op, $now, $actorId): int {
             $row = $this->db->fetchOne(
-                'SELECT ID, OP FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = ? AND PAYLOAD IS NULL ORDER BY ID DESC',
+                'SELECT ID, OP, ACTOR_ID FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = ? AND PAYLOAD IS NULL ORDER BY ID DESC',
                 [$hex, self::PENDING],
             );
             if ($row !== null) {
@@ -45,13 +54,14 @@ final class SqlOutbox
                     // правка после восстановления едет внутри restore (снимок берётся при заморозке)
                     $op = Envelope::OP_RESTORE;
                 }
-                $this->db->execute('UPDATE b_tasksync_outbox SET OP = ?, UPDATED_AT = ? WHERE ID = ?', [$op, $now, $id]);
+                $actor = $actorId ?? ($row['ACTOR_ID'] === null ? null : (int) $row['ACTOR_ID']);
+                $this->db->execute('UPDATE b_tasksync_outbox SET OP = ?, ACTOR_ID = ?, UPDATED_AT = ? WHERE ID = ?', [$op, $actor, $now, $id]);
 
                 return $id;
             }
             $this->db->execute(
-                'INSERT INTO b_tasksync_outbox (ENTITY_TYPE, GUID, OP, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, CREATED_AT, UPDATED_AT) VALUES (?, UNHEX(?), ?, ?, 0, 0, ?, ?)',
-                [$entityType, $hex, $op, self::PENDING, $now, $now],
+                'INSERT INTO b_tasksync_outbox (ENTITY_TYPE, GUID, OP, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, ACTOR_ID, CREATED_AT, UPDATED_AT) VALUES (?, UNHEX(?), ?, ?, 0, 0, ?, ?, ?)',
+                [$entityType, $hex, $op, self::PENDING, $actorId, $now, $now],
             );
 
             return $this->db->lastInsertId();
@@ -68,9 +78,9 @@ final class SqlOutbox
     {
         return $this->db->transaction(function () use ($now, $limit): array {
             $rows = $this->db->fetchAll(
-                'SELECT ' . self::COLUMNS . ' FROM b_tasksync_outbox WHERE STATUS = ? AND NEXT_ATTEMPT_AT <= ?'
+                'SELECT ' . self::COLUMNS . ' FROM b_tasksync_outbox WHERE STATUS IN (?, ?) AND NEXT_ATTEMPT_AT <= ?'
                 . ' ORDER BY CASE WHEN SEQ IS NULL THEN 1 ELSE 0 END, SEQ, ID LIMIT ' . max(1, $limit),
-                [self::PENDING, $now],
+                [self::PENDING, self::WAITING_DEP, $now],
             );
             $out = [];
             foreach ($rows as $row) {
@@ -131,6 +141,48 @@ final class SqlOutbox
         return $status;
     }
 
+    /**
+     * Получатель ждёт зависимость, которую сейчас нельзя создать: попытка не расходуется, перепроверка
+     * через час (или раньше — wakeWaiting). true — запись впервые перешла в ожидание (для сигнала).
+     */
+    public function markWaitingDep(int $id, string $error, int $now): bool
+    {
+        $row = $this->db->fetchOne('SELECT WAITING_SINCE FROM b_tasksync_outbox WHERE ID = ?', [$id]);
+        $first = $row === null || $row['WAITING_SINCE'] === null;
+        $this->db->execute(
+            'UPDATE b_tasksync_outbox SET STATUS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, WAITING_SINCE = COALESCE(WAITING_SINCE, ?), UPDATED_AT = ? WHERE ID = ?',
+            [self::WAITING_DEP, $now + self::WAITING_RECHECK_SECONDS, mb_substr($error, 0, 2000), $now, $now, $id],
+        );
+
+        return $first;
+    }
+
+    /** Перепроверить ожидающие сейчас (у получателя подняли лимит или появился пользователь) */
+    public function wakeWaiting(): int
+    {
+        return $this->db->execute('UPDATE b_tasksync_outbox SET NEXT_ATTEMPT_AT = 0 WHERE STATUS = ?', [self::WAITING_DEP]);
+    }
+
+    /**
+     * Ожидание дольше 7 дней — dead + gap (ADR-012): поток получателя идёт дальше, GUID — на сверку.
+     *
+     * @return list<OutboxEntry>
+     */
+    public function expireWaiting(int $now): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll(
+            'SELECT ' . self::COLUMNS . ' FROM b_tasksync_outbox WHERE STATUS = ? AND WAITING_SINCE < ?',
+            [self::WAITING_DEP, $now - self::WAITING_MAX_SECONDS],
+        ) as $row) {
+            $this->setStatus((int) $row['ID'], self::DEAD, $now, 'зависимость не появилась за 7 дней');
+            $this->requestGap((int) $row['ID']);
+            $out[] = self::entry($row, self::DEAD);
+        }
+
+        return $out;
+    }
+
     private function requestGap(int $id): void
     {
         $this->db->execute(
@@ -162,8 +214,8 @@ final class SqlOutbox
     public function hasUnsent(string $guid): bool
     {
         return $this->db->fetchOne(
-            'SELECT 1 AS X FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS IN (?, ?)',
-            [SqlGuidRegistry::hex($guid), self::PENDING, self::SENDING],
+            'SELECT 1 AS X FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS IN (?, ?, ?)',
+            [SqlGuidRegistry::hex($guid), self::PENDING, self::SENDING, self::WAITING_DEP],
         ) !== null;
     }
 
@@ -227,6 +279,7 @@ final class SqlOutbox
             $row['PAYLOAD'] === null ? null : (string) $row['PAYLOAD'],
             $status,
             (int) $row['ATTEMPTS'],
+            ($row['ACTOR_ID'] ?? null) === null ? null : (int) $row['ACTOR_ID'],
         );
     }
 }

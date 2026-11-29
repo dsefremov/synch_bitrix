@@ -59,6 +59,11 @@ final class HandlerRegistryTest extends TestCase
                 return false;
             }
 
+            public function setFields(): array
+            {
+                return [];
+            }
+
             public function dependencies(array $fields): array
             {
                 return [];

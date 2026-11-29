@@ -15,6 +15,7 @@ use Dsefremov\Tasksync\Transport\Signer;
  *   POST …/ajax.php?action=dsefremov:tasksync.api.receive       пачка конвертов
  *   POST …/ajax.php?action=dsefremov:tasksync.api.hello         hello ↔ hello
  *   GET  …/ajax.php?action=dsefremov:tasksync.api.capabilities  типы и версии схемы
+ *   GET  …/ajax.php?action=dsefremov:tasksync.api.file&guid=…&exp=…  содержимое файла (#25)
  * Штатные префильтры (сессия, CSRF) сняты: доступ только по подписи HMAC, HTTPS и списку IP.
  * Каждое действие — одна строка `return $this->dispatch('<имя>')`; подпись проверяется в начале
  * Endpoint::handle до разбора тела (ADR-010), ответ на отказ — только 401/403 без деталей.
@@ -48,6 +49,11 @@ final class Api extends Controller
         return $this->dispatch('capabilities');
     }
 
+    public function fileAction(): HttpResponse
+    {
+        return $this->dispatch('file');
+    }
+
     /** Общая для всех действий процедура: проверка подписи и работа — внутри Endpoint::handle */
     private function dispatch(string $action): HttpResponse
     {
@@ -74,6 +80,17 @@ final class Api extends Controller
             );
             foreach ($endpoint->log as $line) {
                 AddMessage2Log('[tasksync] ' . $line, 'dsefremov.tasksync');
+            }
+
+            if (isset($result['file'])) {
+                // поток, а не содержимое в памяти (ADR-022); пик памяти — в курсор для диагностики
+                $node = $services->node;
+
+                return new FileStreamResponse($result['file'], static function (int $bytes, int $peak) use ($node): void {
+                    $node->cursors->set('file_stream_last_bytes', $bytes);
+                    $node->cursors->set('file_stream_peak_memory', $peak);
+                    AddMessage2Log(sprintf('[tasksync] файл отдан потоком: %d байт, пик памяти %.1f МБ', $bytes, $peak / 1048576), 'dsefremov.tasksync');
+                });
             }
 
             return self::json($result['status'], $result['body']);

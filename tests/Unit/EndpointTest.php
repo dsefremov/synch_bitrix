@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Tests\Unit;
 
 use Dsefremov\Tasksync\Clock\Hlc;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
 use Dsefremov\Tasksync\Guid\Uuid;
@@ -49,10 +50,14 @@ final class EndpointTest extends TestCase
             'hello' => (string) json_encode(['node' => 'b24a', 'primary_node' => 'b24a', 'applied_seq' => 5, 'max_seq' => 9, 'restore_epoch' => 1]),
             default => '',
         };
+        $now = intdiv($time->ms, 1000);
+        $path = CurlPeerClient::PATH . $action;
+        if ($action === 'file') {
+            $fileGuid = $n->node->registry->registerLocal(FileHandler::TYPE, $n->files->upload('a.txt', 'A'), 'b24b')->guid;
+            $path .= '&' . http_build_query(['guid' => $fileGuid, 'exp' => (string) ($now + 60)]);
+        }
         $before = $this->state($n);
         $method = Endpoint::ROUTES[$action];
-        $path = CurlPeerClient::PATH . $action;
-        $now = intdiv($time->ms, 1000);
 
         // без заголовков, с чужим ключом, с подписью другого тела
         $variants = [
@@ -141,7 +146,7 @@ final class EndpointTest extends TestCase
         sort($routes);
         self::assertSame($routes, $actions, 'действия контроллера = Endpoint::ROUTES');
         sort($publicMethods);
-        self::assertSame(['capabilitiesAction', 'configureActions', 'helloAction', 'receiveAction'], $publicMethods);
+        self::assertSame(['capabilitiesAction', 'configureActions', 'fileAction', 'helloAction', 'receiveAction'], $publicMethods);
         self::assertStringContainsString('Endpoint::ROUTES);', $source, 'configureActions из ROUTES');
         self::assertStringNotContainsString('->verify(', $source, 'своей проверки подписи в контроллере нет');
 

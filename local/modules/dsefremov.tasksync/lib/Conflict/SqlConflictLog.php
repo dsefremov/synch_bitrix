@@ -14,6 +14,8 @@ final class SqlConflictLog
     public const RULE_LWW = 'lww';
     public const RULE_TIE_PRIMARY = 'tie_primary';
     public const RULE_DELETE_WINS = 'delete_wins';
+    /** параллельные «добавить»/«убрать» одного элемента множества (ADR-015) */
+    public const RULE_SET_ELEMENT = 'set_element';
 
     public function __construct(private readonly Db $db) {}
 

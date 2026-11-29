@@ -16,6 +16,7 @@ final readonly class OutboxEntry
         public ?string $payload,
         public string $status,
         public int $attempts,
+        public ?int $actorId = null,
     ) {}
 
     public function isFrozen(): bool
