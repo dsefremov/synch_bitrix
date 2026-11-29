@@ -77,6 +77,25 @@ final class DiskEvents
         }
     }
 
+    /**
+     * disk:onAfterMarkDeletedObject / onAfterRestoreObject (ADR-032): файл ушёл в корзину или вернулся — у задач,
+     * к которым он прикреплён, сменились вложения (вложение у ядра остаётся до очистки корзины)
+     */
+    public static function onObjectTrashed(mixed $event): void
+    {
+        $object = $event instanceof Event ? $event->getParameter(0) : $event;
+        if (!$object instanceof \Bitrix\Disk\File) {
+            return;
+        }
+        $rows = \Bitrix\Main\Application::getConnection()->query(
+            "SELECT DISTINCT ENTITY_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND OBJECT_ID = " . (int) $object->getId()
+            . " AND ENTITY_TYPE = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql(\Bitrix\Tasks\Integration\Disk\Connector\Task::class) . "'",
+        )->fetchAll();
+        foreach ($rows as $r) {
+            self::onAttachedObjectAdd(new Event('disk', 'trash', ['fields' => ['MODULE_ID' => 'tasks', 'ENTITY_TYPE' => \Bitrix\Tasks\Integration\Disk\Connector\Task::class, 'ENTITY_ID' => (int) $r['ENTITY_ID']]]));
+        }
+    }
+
     /** @var array<int, int> вложение → задача (между OnDelete и OnAfterDelete строки уже нет) */
     private static array $detaching = [];
 
