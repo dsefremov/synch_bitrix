@@ -50,6 +50,9 @@ class dsefremov_tasksync extends CModule
         $this->InstallEvents();
         // воркер синхронизации раз в минуту (агенты стенда выполняет cron); вручную — cli/worker.php
         CAgent::AddAgent('\\Dsefremov\\Tasksync\\Bitrix\\Agent::run();', $this->MODULE_ID, 'N', 60);
+        // push-сервер обязателен (файлы в чатах задач): нет — предупреждение в админке, установка не блокируется
+        \Bitrix\Main\Loader::includeModule($this->MODULE_ID);
+        \Dsefremov\Tasksync\Bitrix\PushServer::notifyIfMissing($this->MODULE_ID, (string) Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_REQUIRED'));
 
         return true;
     }
@@ -57,6 +60,7 @@ class dsefremov_tasksync extends CModule
     public function DoUninstall(): bool
     {
         CAgent::RemoveModuleAgents($this->MODULE_ID);
+        CAdminNotify::DeleteByTag('dsefremov_tasksync_push_server');
         $this->UnInstallEvents();
         $this->UnInstallDB();
         ModuleManager::unRegisterModule($this->MODULE_ID);

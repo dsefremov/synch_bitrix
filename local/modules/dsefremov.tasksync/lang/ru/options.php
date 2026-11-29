@@ -7,3 +7,7 @@ $MESS['DSEFREMOV_TASKSYNC_OPT_BATCH'] = 'Размер пакета outbox';
 $MESS['DSEFREMOV_TASKSYNC_OPT_RETRY'] = 'Максимум попыток доставки';
 $MESS['DSEFREMOV_TASKSYNC_SECRETS_NOTE'] = 'Узел (node_id), адрес второго стенда, ключи HMAC и список IP задаются в /bitrix/.settings_extra.php (ключ dsefremov.tasksync), не здесь.';
 $MESS['DSEFREMOV_TASKSYNC_OPT_STUB'] = 'Обработчик-заглушка stub_note (Y/N, только для тестов)';
+$MESS['DSEFREMOV_TASKSYNC_OPT_TECH_USER'] = 'Технический пользователь (ID): от его имени применяются изменения неизвестного автора';
+$MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING'] = 'Push-сервер не настроен';
+$MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS'] = 'Push-сервер — обязательное требование модуля: без него im отключает файлы в чатах, и вложения комментариев задач не синхронизируются. Причина: #REASON#. Настройте push-сервер (Настройки → Push and Pull) и обновите страницу.';
+$MESS['DSEFREMOV_TASKSYNC_PUSH_OK'] = 'Push-сервер настроен';

@@ -15,6 +15,7 @@ if ($APPLICATION->GetGroupRight($moduleId) < 'W') {
 Loc::loadMessages(__FILE__);
 
 $options = [
+    ['tech_user_id', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_TECH_USER'), ['text', 6]],
     ['max_file_size_mb', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_MAX_FILE_SIZE'), ['text', 6]],
     ['outbox_batch_size', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_BATCH'), ['text', 6]],
     ['retry_max_attempts', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_RETRY'), ['text', 6]],
@@ -26,6 +27,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && check_bitrix_sessid() && isset($_PO
         Option::set($moduleId, $name, trim((string) ($_POST[$name] ?? '')));
     }
     LocalRedirect($APPLICATION->GetCurPage() . '?mid=' . urlencode($moduleId) . '&lang=' . LANGUAGE_ID);
+}
+
+// push-сервер обязателен (README «Требования»): без него не синхронизируются файлы в чатах задач
+\Bitrix\Main\Loader::includeModule($moduleId);
+$pushProblem = \Dsefremov\Tasksync\Bitrix\PushServer::problem();
+if ($pushProblem !== null) {
+    CAdminMessage::ShowMessage([
+        'TYPE' => 'ERROR',
+        'MESSAGE' => Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_MISSING'),
+        'DETAILS' => htmlspecialcharsbx((string) Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS', ['#REASON#' => $pushProblem])),
+        'HTML' => true,
+    ]);
+} else {
+    CAdminMessage::ShowMessage(['TYPE' => 'OK', 'MESSAGE' => Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_OK')]);
 }
 
 $tabControl = new CAdminTabControl('tabControl', [
