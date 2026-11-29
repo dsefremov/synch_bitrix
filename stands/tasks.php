@@ -18,6 +18,9 @@
 //   task_update {"fields":{"FILES":[имена файлов]}} — прикрепить к задаче; msg_post {"files":[имена]} — в сообщение
 //   file_limit {"mb":N} — лимит файла (max_file_size_mb)
 //   file_version {"name":..,"content":..|"size":байт} — новая версия файла Диска, как правка документа (событие onAfterAddVersion)
+//   attach_copy {"guid":задача,"from":задача-источник,"name":..} — как в UI: прикрепить уже прикреплённый к "from" файл;
+//                Диск 26.1800 делает копию (UserFieldManager::cloneUfValuesFromAttachedObject, ADR-032)
+//   file_trash {"id":ID файла Диска} — удалить файл на Диске в корзину, как в UI (File::markDeleted)
 //   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
 //   acting_probe — 14 смен пользователя ActingUser::run без сессии (как приём от пира): обработчики
 //                  onRegenerateSessionId не растут, пользователь процесса восстановлен (регрессия: зависание приёма)
@@ -116,7 +119,7 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
 $forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
     $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
-    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
@@ -262,6 +265,29 @@ switch ($action) {
             $out['version'] = $v ? (int) $v->getId() : null;
         });
         @unlink($tmp);
+        break;
+    case 'attach_copy':
+        $to = $taskByGuid($args);
+        $from = $taskByGuid(['guid' => $args['from'] ?? '']);
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $att = \Bitrix\Main\Application::getConnection()->query(
+            "SELECT a.ID FROM b_disk_attached_object a JOIN b_disk_object o ON o.ID = a.OBJECT_ID WHERE a.MODULE_ID = 'tasks' AND a.ENTITY_ID = " . $from
+            . " AND o.NAME = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql((string) $args['name']) . "' ORDER BY a.ID DESC LIMIT 1",
+        )->fetch()['ID'] ?? exit("нет вложения {$args['name']}\n");
+        $manager = \Bitrix\Disk\Driver::getInstance()->getUserFieldManager();
+        $clone = $manager->cloneUfValuesFromAttachedObject([(int) $att], $uid) ?? exit('копия: ' . implode('; ', array_map(static fn($e) => $e->getMessage(), $manager->getErrors())) . "\n");
+        $copyId = (int) substr((string) ($clone[(int) $att] ?? exit("Диск не сделал копию\n")), 1);
+        $current = array_map(intval(...), array_column(\Bitrix\Main\Application::getConnection()->query(
+            "SELECT OBJECT_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND ENTITY_ID = " . $to . ' ORDER BY ID',
+        )->fetchAll(), 'OBJECT_ID'));
+        $run(static fn() => $gw->update($to, ['FILES' => array_merge($current, [$copyId])]));
+        $out['copy'] = $copyId;
+        break;
+    case 'file_trash':
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $run(static function () use ($args, $uid, &$out): void {
+            $out['ok'] = (bool) \Bitrix\Disk\File::loadById((int) $args['id'])?->markDeleted($uid);
+        });
         break;
     case 'cl_move':
         $taskId = $taskByGuid($args);

@@ -66,7 +66,7 @@ switch ($action) {
         echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";
         exit;
     case 'reset': // только для тестовых стендов: очистить таблицы модуля и заметки
-        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'stub_note', 'run'] as $t) {
+        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'stub_note', 'run', 'file_lineage'] as $t) {
             $s->db->execute('DELETE FROM b_tasksync_' . $t);
         }
         $s->node->epochMarker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Сквозная проверка этапа 3 на двух стендах: чек-листы (#23, ADR-001), чат задачи (#24, ADR-006/007),
 # файлы задач и комментариев (#25, ARCH 3.7); ревью этапа 3: очередь скачивания после коммита и файл 60 МБ
-# при memory_limit 128M (ADR-022), новая версия файла, перенос пункта чек-листа, журнал копии файла в чат.
+# при memory_limit 128M (ADR-022), новая версия файла, перенос пункта чек-листа, журнал копии файла в чат;
+# копия Диска при прикреплении уже прикреплённого файла (ADR-032) — прикрепление, открепление, удаление в обе стороны.
 # Действия — штатным API портала (фасад чек-листов, CIMMessenger/CIMDisk, Диск, задачи через шлюз модуля), события модуля пишут outbox так же, как из интерфейса.
 # Нужен включённый push-сервер стенда (stands/pull.sh): без него im отключает файлы в чатах.
 #   DOCKER="sudo docker" stands/e2e-entities.sh 2>&1 | tee e2e-entities.log
@@ -194,6 +195,43 @@ ok "п. 12: файл 60 МБ на $B, sha256 как на $A" $B "[(f['SIZE'], f[
 ok "п. 12: эндпоинт $A отдал 60 МБ потоком, пик памяти отдачи меньше 48 МБ" $A "{c['NAME']: int(c['VALUE']) for c in d['cursors']}.get('file_stream_last_bytes')==62914560 and {c['NAME']: int(c['VALUE']) for c in d['cursors']}.get('file_stream_peak_memory',1<<40) < 48*1048576"
 ok "п. 12: очередь скачивания $B пуста" $B "d['file_jobs']==[]"
 mem_limit 1024M
+
+step "10d. ADR-032: прикрепление на $A уже прикреплённого файла (Диск делает копию) → открепление на $B"
+FILES_T1() { t "$1" state | q "sorted(f['DISK_ID'] for f in $T['FILES'])" "$G"; }
+T1A=$(FILES_T1 $A); T1B=$(FILES_T1 $B)
+NREG_A=$(t $A state | q "len([r for r in d['registry'] if r['ENTITY_TYPE']=='file'])")
+CA=$(t $A attach_copy "{\"guid\":\"$G2\",\"from\":\"$G\",\"name\":\"смета.txt\",\"as\":\"ts_ivan\"}" | q "d['copy']")
+sync
+echo "вторая задача: $A $(show_files $A $G2) (копия #$CA), $B $(show_files $B $G2)"
+ok "ADR-032: на $A вторая задача — копия Диска (новый ID файла, не прикреплённый к первой)" $A "[f['DISK_ID'] for f in $T['FILES']]==[int(sys.argv[3])] and int(sys.argv[3]) not in json.loads(sys.argv[4])" "$G2" "$CA" "$T1A"
+ok "ADR-032: на $B вторая задача — тот же файл, что у первой (GUID исходника)" $B "[f['DISK_ID'] for f in $T['FILES']]==[f['DISK_ID'] for f in [x for x in d['tasks'] if x['GUID']==sys.argv[3]][0]['FILES'] if f['NAME']=='смета.txt']" "$G2" "$G"
+ok "ADR-032: копия на $A без своего GUID (реестр файлов не вырос)" $A "len([r for r in d['registry'] if r['ENTITY_TYPE']=='file'])==int(sys.argv[2])" "$NREG_A"
+t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null; sync
+ok "ADR-032: открепление на $B дошло до $A" $A "$T['FILES']==[]" "$G2"
+ok "ADR-032: исходник в первой задаче на $A не тронут" $A "sorted(f['DISK_ID'] for f in $T['FILES'])==json.loads(sys.argv[3])" "$G" "$T1A"
+
+step "10e. ADR-032: прикрепление на $B уже прикреплённого файла (копия на $B) → открепление на $A"
+CB=$(t $B attach_copy "{\"guid\":\"$G2\",\"from\":\"$G\",\"name\":\"смета.txt\",\"as\":\"ts_ivan\"}" | q "d['copy']")
+sync
+echo "вторая задача: $A $(show_files $A $G2), $B $(show_files $B $G2) (копия #$CB)"
+ok "ADR-032: на $B вторая задача — копия Диска" $B "[f['DISK_ID'] for f in $T['FILES']]==[int(sys.argv[3])] and int(sys.argv[3]) not in json.loads(sys.argv[4])" "$G2" "$CB" "$T1B"
+ok "ADR-032: прикрепление с $B дошло до $A (смета, то же содержимое)" $A "[f['SHA256'] for f in $T['FILES']]==[f['SHA256'] for f in [x for x in d['tasks'] if x['GUID']==sys.argv[3]][0]['FILES'] if f['NAME']=='смета.txt']" "$G2" "$G"
+t $A task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null; sync
+ok "ADR-032: открепление на $A дошло до $B" $B "$T['FILES']==[]" "$G2"
+ok "ADR-032: исходник в первой задаче на $B не тронут" $B "sorted(f['DISK_ID'] for f in $T['FILES'])==json.loads(sys.argv[3])" "$G" "$T1B"
+
+step "10f. ADR-032: повторное прикрепление копии и удаление копии на Диске (в корзину) — доходят в обе стороны"
+CA=$(t $A attach_copy "{\"guid\":\"$G2\",\"from\":\"$G\",\"name\":\"смета.txt\",\"as\":\"ts_ivan\"}" | q "d['copy']"); sync
+ok "ADR-032: повторное прикрепление на $A дошло до $B" $B "len($T['FILES'])==1" "$G2"
+t $A file_trash "{\"id\":$CA,\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null; sync
+echo "после удаления копии #$CA на $A: $A $(show_files $A $G2), $B $(show_files $B $G2)"
+ok "ADR-032: удаление копии на $A (в корзину Диска) — на $B вторая задача без файла" $B "$T['FILES']==[]" "$G2"
+CB=$(t $B attach_copy "{\"guid\":\"$G2\",\"from\":\"$G\",\"name\":\"смета.txt\",\"as\":\"ts_ivan\"}" | q "d['copy']"); sync
+ok "ADR-032: повторное прикрепление на $B дошло до $A" $A "len($T['FILES'])==1" "$G2"
+t $B file_trash "{\"id\":$CB,\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null; sync
+ok "ADR-032: удаление копии на $B (в корзину Диска) — на $A вторая задача без файла" $A "$T['FILES']==[]" "$G2"
+ok "ADR-032: исходник в первой задаче на $A не тронут" $A "sorted(f['DISK_ID'] for f in $T['FILES'])==json.loads(sys.argv[3])" "$G" "$T1A"
+ok "ADR-032: исходник в первой задаче на $B не тронут" $B "sorted(f['DISK_ID'] for f in $T['FILES'])==json.loads(sys.argv[3])" "$G" "$T1B"
 
 step "11. Итог: очереди"
 for s in $A $B; do echo "$s outbox: $(t $s state | q "sorted(set((o['ENTITY_TYPE'], o['STATUS']) for o in d['outbox']))")"; done
