@@ -163,8 +163,16 @@ final class Receiver
             if ($ex instanceof PermanentApplyException) {
                 $this->node->signal($ex->signalCode, $ex->getMessage());
             }
-            $this->node->db->transaction(function () use ($e, $outcome, $now): void {
-                $this->node->inbox->record($e, SqlInbox::FAILED, ['error' => $outcome['error']], [], $now);
+            // код и имя — для пометки зависящих сообщений («вложение не синхронизировано», этап 4, п. 1)
+            $result = ['error' => $outcome['error']];
+            if ($ex instanceof PermanentApplyException) {
+                $result['code'] = $ex->signalCode;
+            }
+            if (\is_string($e->fields['NAME']['v'] ?? null)) {
+                $result['title'] = $e->fields['NAME']['v'];
+            }
+            $this->node->db->transaction(function () use ($e, $result, $now): void {
+                $this->node->inbox->record($e, SqlInbox::FAILED, $result, [], $now);
                 $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
                 $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
             });

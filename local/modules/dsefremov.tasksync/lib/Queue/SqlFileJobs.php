@@ -80,6 +80,15 @@ final class SqlFileJobs
         ];
     }
 
+    /** Имя файла из конверта задания (для пометки сообщения и журнала) */
+    public function name(string $guid): ?string
+    {
+        $row = $this->db->fetchOne('SELECT FIELDS FROM b_tasksync_file_job WHERE GUID = UNHEX(?)', [SqlGuidRegistry::hex($guid)]);
+        $fields = $row === null ? null : json_decode((string) $row['FIELDS'], true);
+
+        return \is_array($fields) && \is_string($fields['NAME'] ?? null) ? $fields['NAME'] : null;
+    }
+
     public function done(int $id): void
     {
         $this->db->execute('DELETE FROM b_tasksync_file_job WHERE ID = ?', [$id]);

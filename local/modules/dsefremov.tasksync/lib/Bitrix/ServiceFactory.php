@@ -28,7 +28,6 @@ use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Module;
 use Dsefremov\Tasksync\Observe\SqlSignalLog;
-use Dsefremov\Tasksync\Queue\SqlFileJobs;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
@@ -95,7 +94,7 @@ final class ServiceFactory
             if (Loader::includeModule('im')) {
                 $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(function (string $line): void {
                     $this->node->signal(SqlSignalLog::CHAT_FILE_COPY, $line); // уровень info; в журнал портала — через signalSink
-                }), $taskGateway, $refs, $this->node->owners, fn(string $guid): bool => ($this->node->fileJobs->find($guid)['status'] ?? null) === SqlFileJobs::PENDING));
+                }), $taskGateway, $refs, $this->node->owners, (new \Dsefremov\Tasksync\Sync\AttachmentStates($this->node))(...), $this->node->signal(...)));
             }
             $checklistGateway = new ChecklistGatewayBitrix();
             $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners, function (string $key, string $message): void {

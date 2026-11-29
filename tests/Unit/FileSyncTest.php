@@ -184,11 +184,11 @@ final class FileSyncTest extends TestCase
         $f = $this->p->a->files->upload('фото.jpg', 'JPEG');
         $msgA = $this->p->a->chat->post($this->taskA, $this->ivanA, 'вот фото', fileIds: [$this->p->a->files->copy($f)]);
         $this->p->sync();
-        // файл качается после коммита приёма (ADR-022); сообщение ждёт его повтором доставки — в im файл
-        // к готовому сообщению не добавить
+        // файл качается после коммита приёма (ADR-022); сообщение ждёт его в waiting_dep (в im файл к готовому
+        // сообщению не добавить) и просыпается, когда задание скачивания закрыто (deps_epoch в hello)
         self::assertNull($this->p->b->localIdOf($this->p->a->guidOf($msgA, ChatMessageHandler::TYPE)), 'сообщение ждёт вложение');
         self::assertSame(1, $this->p->toA->downloads, 'файл уже скачан');
-        $this->p->advance(30);
+        $this->p->advance(61);
         $this->p->sync();
 
         $msgB = (int) $this->p->b->localIdOf($this->p->a->guidOf($msgA, ChatMessageHandler::TYPE));
@@ -208,6 +208,77 @@ final class FileSyncTest extends TestCase
         self::assertSame('вот фото (подпись)', $this->p->a->chat->rows[$msgA]['MESSAGE']);
         self::assertSame(1, self::fileGuids($this->p->b), 'копия в чате B не стала новым файлом');
         self::assertSame($calls + 1, $this->p->toA->calls + $this->p->toB->calls, 'ушла только правка');
+    }
+
+    /** Этап 4, п. 1: сообщение ждёт своё вложение в waiting_dep без расхода попыток и без повтора каждые 30 с */
+    public function testChatMessageWaitsForItsDownloadInWaitingDepAndWakesWhenJobCompletes(): void
+    {
+        $f = $this->p->a->files->upload('схема.png', 'PNG');
+        $this->p->toA->downloadStatus = 503; // скачивание пока не идёт
+        $copy = $this->p->a->files->copy($f);
+        $msgA = $this->p->a->chat->post($this->taskA, $this->ivanA, 'схема', fileIds: [$copy]);
+        $this->p->sync();
+        $guid = (string) $this->p->a->guidOf($msgA, ChatMessageHandler::TYPE);
+        $entry = $this->p->a->node->db->fetchOne("SELECT STATUS, ATTEMPTS, NEXT_ATTEMPT_AT FROM b_tasksync_outbox WHERE ENTITY_TYPE = 'chat_message'");
+        self::assertSame('waiting_dep', $entry['STATUS'] ?? null, 'сообщение ждёт файл в waiting_dep');
+        self::assertSame(0, (int) ($entry['ATTEMPTS'] ?? -1), 'попытки не расходуются');
+        $calls = $this->p->toB->calls;
+        for ($i = 0; $i < 10; ++$i) { // 10 минут: без повторов каждые 30 с
+            $this->p->advance(60);
+            $this->p->workerA->runOnce();
+        }
+        self::assertLessThanOrEqual($calls + 10, $this->p->toB->calls, 'только hello раз в минуту, сообщение не повторяется');
+        self::assertNull($this->p->b->localIdOf($guid));
+
+        $this->p->toA->downloadStatus = null;
+        $this->p->advance(31); // пир был недоступен — задание перепроверяется по растущей паузе (до часа)
+        $this->p->workerB->runOnce(); // задание скачивания закрыто → deps_epoch B
+        self::assertNull($this->p->b->node->fileJobs->find($this->p->a->guidOf($copy, FileHandler::TYPE)), 'файл скачан');
+        $this->p->advance(61);
+        $this->p->sync();
+        $msgB = (int) $this->p->b->localIdOf($guid);
+        self::assertGreaterThan(0, $msgB, 'проснулось по deps_epoch (часовая перепроверка ещё не наступила) и доставлено');
+        self::assertSame('схема', $this->p->b->chat->rows[$msgB]['MESSAGE']);
+        self::assertCount(1, $this->p->b->chat->rows[$msgB]['FILE_IDS'], 'с вложением');
+        self::assertSame(0, (int) ($this->p->a->node->db->fetchOne("SELECT ATTEMPTS FROM b_tasksync_outbox WHERE ENTITY_TYPE = 'chat_message'")['ATTEMPTS'] ?? -1));
+    }
+
+    /** Этап 4, п. 1: задание скачивания dead — сообщение публикуется без вложения с пометкой в тексте и сигналом */
+    public function testChatMessagePublishedWithNoteWhenAttachmentDownloadIsDead(): void
+    {
+        $f = $this->p->a->files->upload('акт.pdf', 'PDF');
+        $this->p->toA->downloadStatus = 404;
+        $msgA = $this->p->a->chat->post($this->taskA, $this->ivanA, 'акт подписан', fileIds: [$this->p->a->files->copy($f)]);
+        $this->p->sync();
+        for ($i = 0; $i < 20; ++$i) {
+            $this->p->advance(3601);
+            $this->p->workerB->runOnce();
+            $this->p->workerA->runOnce();
+        }
+        $this->p->sync();
+        $msgB = (int) $this->p->b->localIdOf((string) $this->p->a->guidOf($msgA, ChatMessageHandler::TYPE));
+        self::assertGreaterThan(0, $msgB, 'сообщение опубликовано');
+        self::assertSame([], $this->p->b->chat->rows[$msgB]['FILE_IDS']);
+        self::assertStringStartsWith('акт подписан', $this->p->b->chat->rows[$msgB]['MESSAGE']);
+        self::assertStringContainsString('вложение не синхронизировано: акт.pdf, скачивание не удалось', $this->p->b->chat->rows[$msgB]['MESSAGE']);
+        $signals = $this->p->b->node->signalLog->recent(10, ChatMessageHandler::SIGNAL_ATTACHMENT_MISSING);
+        self::assertCount(1, $signals);
+        self::assertStringContainsString('акт.pdf', $signals[0]['message']);
+        self::assertSame(0, (int) ($this->p->a->node->db->fetchOne("SELECT ATTEMPTS FROM b_tasksync_outbox WHERE ENTITY_TYPE = 'chat_message'")['ATTEMPTS'] ?? -1), 'ожидание не тратило попытки');
+    }
+
+    /** Этап 4, п. 1: файл больше лимита — сообщение сразу без вложения, с пометкой и сигналом */
+    public function testChatMessageWithOversizedAttachmentGetsNote(): void
+    {
+        $this->setUpPair(new Pair(fileLimitB: 10));
+        $big = $this->p->a->files->upload('видео.mp4', str_repeat('v', 11));
+        $msgA = $this->p->a->chat->post($this->taskA, $this->ivanA, 'запись встречи', fileIds: [$this->p->a->files->copy($big)]);
+        $this->p->sync();
+        $msgB = (int) $this->p->b->localIdOf((string) $this->p->a->guidOf($msgA, ChatMessageHandler::TYPE));
+        self::assertGreaterThan(0, $msgB);
+        self::assertSame([], $this->p->b->chat->rows[$msgB]['FILE_IDS']);
+        self::assertStringContainsString('вложение не синхронизировано: видео.mp4, больше лимита размера файла', $this->p->b->chat->rows[$msgB]['MESSAGE']);
+        self::assertCount(1, $this->p->b->node->signalLog->recent(10, ChatMessageHandler::SIGNAL_ATTACHMENT_MISSING));
     }
 
     /** Ревью этапа 3, п. 12: конверт без содержимого, скачивание — отдельной очередью после коммита приёма */
