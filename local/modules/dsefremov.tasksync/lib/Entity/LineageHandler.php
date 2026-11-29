@@ -22,4 +22,7 @@ interface LineageHandler extends EntityHandler
 
     /** Локальная сущность ещё есть (не удалена физически и не в корзине) */
     public function exists(int $localId): bool;
+
+    /** Имя локальной сущности (наследник GUID выбирается с тем же именем, без лишнего переименования у пира) */
+    public function name(int $localId): ?string;
 }

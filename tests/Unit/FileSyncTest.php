@@ -389,7 +389,12 @@ final class FileSyncTest extends TestCase
     /** @return list<int> */
     private function taskFiles(TestNode $n, int $taskId): array
     {
-        return array_values(array_map(intval(...), (array) $n->tasks->rows[$taskId]['FILES']));
+        $ids = [];
+        foreach ((array) $n->tasks->rows[$taskId]['FILES'] as $id) {
+            $ids[] = \is_int($id) ? $id : 0;
+        }
+
+        return $ids;
     }
 
     /**
@@ -415,10 +420,14 @@ final class FileSyncTest extends TestCase
         self::assertSame([$fileB], $this->taskFiles($this->p->b, $task2B), 'на B вторая задача — тот же файл');
         // первую задачу переприкрепили копией копии, исходник ядро стёрло
         $this->p->advance(5);
+        // (копия копии в «Загруженных», её копия в чате задачи с именем «смета (1).txt»; к задаче — копия из чата)
         $copy2 = $this->p->a->files->copy($copy, 'user');
-        $this->p->a->tasks->update($this->taskA, ['FILES' => [$copy2]]);
+        $chatCopy = $this->p->a->files->copy($copy2);
+        $this->p->a->files->rename($chatCopy, 'смета (1).txt');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$chatCopy]]);
         $this->p->a->files->delete($f);
         $this->p->sync();
+        self::assertSame(['смета.txt=итого 100500 руб.'], $this->attachedOnB(), 'GUID перешёл на копию с прежним именем — у B без переименования');
         self::assertSame(1, self::fileGuids($this->p->a), 'на A один GUID у исходника и копий');
         self::assertSame(1, self::fileGuids($this->p->b));
         self::assertSame([$fileB], $this->filesB(), 'первая задача на B — тот же файл');
@@ -429,7 +438,7 @@ final class FileSyncTest extends TestCase
         $this->p->b->tasks->update($task2B, ['FILES' => []]);
         $this->p->sync();
         self::assertSame([], $this->taskFiles($this->p->a, $task2), 'открепление копии с B дошло до A');
-        self::assertSame([$copy2], $this->taskFiles($this->p->a, $this->taskA), 'первая задача на A не тронута');
+        self::assertSame([$chatCopy], $this->taskFiles($this->p->a, $this->taskA), 'первая задача на A не тронута');
 
         // прикрепление на B → открепление на A
         $this->p->advance(5);
@@ -437,6 +446,7 @@ final class FileSyncTest extends TestCase
         $this->p->sync();
         self::assertCount(1, $this->taskFiles($this->p->a, $task2), 'повторное прикрепление с B дошло до A');
         self::assertSame($this->p->a->files->content($copy2), $this->p->a->files->content($this->taskFiles($this->p->a, $task2)[0]));
+        self::assertSame(1, self::fileGuids($this->p->a));
         $this->p->advance(5);
         $this->p->a->tasks->update($task2, ['FILES' => []]);
         $this->p->sync();

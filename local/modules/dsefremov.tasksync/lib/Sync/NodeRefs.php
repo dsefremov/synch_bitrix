@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Sync;
 
+use Dsefremov\Tasksync\Conflict\FieldVersion;
 use Dsefremov\Tasksync\Entity\ContentAddressedHandler;
 use Dsefremov\Tasksync\Entity\LineageHandler;
 use Dsefremov\Tasksync\Entity\RefResolver;
@@ -88,7 +89,8 @@ final class NodeRefs implements RefResolver
         usort($candidates, fn(GuidRecord $x, GuidRecord $y): int => ($y->originNode === $this->node->primaryNode) <=> ($x->originNode === $this->node->primaryNode));
         foreach ($candidates as $record) {
             if ($record->localId === null || !$handler->exists($record->localId)) {
-                $record = $this->node->registry->relink($record->guid, $localId); // исходник стёрт — GUID у живой копии
+                // исходник стёрт — GUID у живой копии (с прежним именем, если есть: Диск даёт копиям «имя (1)»)
+                $this->node->registry->relink($record->guid, $this->heir($handler, $record, $localId));
             }
             $this->node->fileLineage->remember($record->guid, $keys);
 
@@ -96,6 +98,32 @@ final class NodeRefs implements RefResolver
         }
 
         return null;
+    }
+
+    /**
+     * Наследник GUID, чей локальный файл стёрт (ADR-032): живая копия той же линии без своей записи — сначала с
+     * последним синхронизированным именем (версия поля NAME), иначе запросившая копия или первая живая
+     *
+     * @return ($asking is int ? int : int|null)
+     */
+    private function heir(LineageHandler $handler, GuidRecord $record, ?int $asking): ?int
+    {
+        $candidates = $asking === null ? [] : [$asking];
+        foreach ($handler->byLineage($this->node->fileLineage->keys($record->guid)) as $copy) {
+            if ($copy !== $asking && $this->node->registry->findByLocal($record->entityType, $copy) === null) {
+                $candidates[] = $copy;
+            }
+        }
+        $name = $this->node->state->fields($record->guid)['NAME'] ?? null;
+        if ($name !== null) {
+            foreach ($candidates as $c) {
+                if (FieldVersion::hash($handler->name($c)) === $name->valueHash) {
+                    return $c;
+                }
+            }
+        }
+
+        return $candidates[0] ?? null;
     }
 
     /** Запомнить линию файла под его GUID (ADR-032): копия найдёт исходник и после его удаления */
@@ -122,10 +150,9 @@ final class NodeRefs implements RefResolver
         $handler = $this->node->handlers->has($record->entityType) ? $this->node->handlers->get($record->entityType) : null;
         if ($handler instanceof LineageHandler && ($record->localId === null || !$handler->exists($record->localId))) {
             // ADR-032: исходник стёрт, живая копия той же линии — теперь локальная сущность этого GUID
-            foreach ($handler->byLineage($this->node->fileLineage->keys($record->guid)) as $copy) {
-                if ($this->node->registry->findByLocal($record->entityType, $copy) === null) {
-                    return $this->node->registry->relink($record->guid, $copy)->localId;
-                }
+            $heir = $this->heir($handler, $record, null);
+            if ($heir !== null) {
+                return $this->node->registry->relink($record->guid, $heir)->localId;
             }
         }
 

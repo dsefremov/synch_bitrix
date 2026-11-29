@@ -112,6 +112,11 @@ final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAdd
         return $localId > 0 && $this->files->get($localId) !== null;
     }
 
+    public function name(int $localId): ?string
+    {
+        return $localId > 0 ? ($this->files->get($localId)['NAME'] ?? null) : null;
+    }
+
     public function applyNew(string $guid, array $fields): int
     {
         throw new \LogicException('новый файл создаётся из очереди скачивания (attach), не в транзакции приёма');
