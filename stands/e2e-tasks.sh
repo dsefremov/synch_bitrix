@@ -20,6 +20,7 @@ work() { ./worker.sh "$1" "${@:2}"; }
 task() { t "$1" state | q "[{k: x[k] for k in ('TITLE','DESCRIPTION','STATUS','DEADLINE','CREATED_BY','RESPONSIBLE','ACCOMPLICES','AUDITORS','TAGS','GROUP','PARENT')} for x in d['tasks'] if x['GUID']==sys.argv[2]]" "$2"; }
 outbox() { t "$1" state | q "[(o['SEQ'], o['ENTITY_TYPE'], o['OP'], o['STATUS']) for o in d['outbox']]"; }
 FAILS=0
+. ./e2e-lib.sh
 # ok "что проверяем" <стенд> "<выражение python над d (state)>" [аргументы] — проверка с итогом OK/FAIL
 ok() { local what=$1 st=$2 expr=$3; shift 3; if [ "$(t "$st" state | q "bool($expr)" "$@")" = "True" ]; then echo "OK: $what"; else echo "FAIL: $what"; FAILS=$((FAILS+1)); fi; }
 
@@ -29,7 +30,15 @@ for s in $A $B; do
     while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null; t $B limit "{\"value\":100}" >/dev/null' EXIT
-for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']), d['bin'], [u['LOGIN'] for u in d['users']])"; done
+if [ "${E2E_NO_RESET:-}" = 1 ]; then
+    # этап 5, п. 7б: прогон сразу после штатной установки модуля (stands/e2e-tasks-after-install.sh), без reset
+    for s in $A $B; do t $s state | q "(d['node'], len(d['tasks']), d['bin'], [u['LOGIN'] for u in d['users']], len(d['registry']))"; done
+    for s in $A $B; do
+        [ "$(t $s state | q "len(d['tasks']) == 0 and len(d['registry']) == 0")" = True ] || { echo "STOP: $s не чистый после установки"; echo "ИТОГ: стоп — стенд не чистый"; exit 3; }
+    done
+else
+    for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']), d['bin'], [u['LOGIN'] for u in d['users']])"; done
+fi
 work $A --hello >/dev/null; work $B --hello >/dev/null
 for s in $A $B; do  # регрессия этапа 4: Logout в ActingUser удваивал обработчики onRegenerateSessionId — приём пачки зависал
     P=$(t $s acting_probe); echo "acting_probe $s: $P"
@@ -37,9 +46,10 @@ for s in $A $B; do  # регрессия этапа 4: Logout в ActingUser уд
 done
 
 step "1a. ADR-017: admin есть на обоих стендах, оба поставили задачи до первой синхронизации"
-GA0=$(t $A task_add '{"title":"TS: задача A до синхронизации"}' | q "d['guid']")
-GB0=$(t $B task_add '{"title":"TS: задача B до синхронизации"}' | q "d['guid']")
+GA0=$(newtask $A '{"title":"TS: задача A до синхронизации"}')
+GB0=$(newtask $B '{"title":"TS: задача B до синхронизации"}')
 ADMIN_B0=$(t $B state | q "[u['GUID'] for u in d['users'] if u['LOGIN']=='admin'][0]")
+[ "$ADMIN_B0" != None ] || { echo "STOP: admin на $B без GUID после task_add — сценарий прерван"; echo "ИТОГ: стоп — нет GUID admin на $B"; exit 3; }
 echo "локальный GUID admin на $B до синхронизации: $ADMIN_B0"
 
 step "1. Пользователи и группы: на $B часть уже есть (XML_ID, email, логин admin, название группы)"
@@ -55,7 +65,7 @@ t $B group_add '{"name":"TS Инфраструктура","description":"сво�
 for s in $A $B; do echo "users $s: $(t $s state | q "[u['LOGIN'] for u in d['users']]")"; done
 
 step "2. Задача на $A → $B: ссылки по GUID, сопоставление и автосоздание (#20, #21)"
-G1=$(t $A task_add '{"title":"TS: сервер для стенда","description":"заказать до пятницы","responsible":"ts_ivan","accomplices":["ts_petr"],"auditors":["ts_olga","ts_anna"],"tags":["infra","q4"],"group":"TS Инфраструктура","deadline":"2026-12-04T15:00:00+00:00"}' | q "d['guid']")
+G1=$(newtask $A '{"title":"TS: сервер для стенда","description":"заказать до пятницы","responsible":"ts_ivan","accomplices":["ts_petr"],"auditors":["ts_olga","ts_anna"],"tags":["infra","q4"],"group":"TS Инфраструктура","deadline":"2026-12-04T15:00:00+00:00"}')
 echo "GUID=$G1"
 echo "outbox $A (зависимости раньше задачи): $(outbox $A)"
 work $A
@@ -74,7 +84,7 @@ ok "ADR-017: дубль admin не создан" $B "[u['LOGIN'] for u in d['use
 t $B state | q "[(x['CODE'], x['LEVEL'], x['MESSAGE']) for x in d['signals'] if x['CODE']=='guid_alias']"
 
 step "3. Подзадача: родитель по GUID (#21)"
-G2=$(t $A task_add '{"title":"TS: подзадача — стойка","responsible":"ts_anna","parent":"TS: сервер для стенда"}' | q "d['guid']")
+G2=$(newtask $A '{"title":"TS: подзадача — стойка","responsible":"ts_anna","parent":"TS: сервер для стенда"}')
 work $A
 echo "task $B: $(task $B $G2)"
 
@@ -113,7 +123,7 @@ for s in $A $B; do ok "регрессия PR #37 (delete → restore → delete)
 step "8. Лимит автосоздания (#20): на $B лимит 1 (уже созданы ts_olga и ts_anna) — новый пользователь не создаётся, сигнал"
 t $B limit '{"value":1}' >/dev/null
 t $A user_add '{"login":"ts_new","email":"new@corp.test","name":"Новый"}' >/dev/null
-G3=$(t $A task_add '{"title":"TS: с новым исполнителем","responsible":"ts_new"}' | q "d['guid']")
+G3=$(newtask $A '{"title":"TS: с новым исполнителем","responsible":"ts_new"}')
 work $A || true
 echo "users $B: $(t $B state | q "[u['LOGIN'] for u in d['users']]")"
 echo "inbox $B: $(t $B state | q "[(i['SEQ'], i['ENTITY_TYPE'], i['STATUS']) for i in d['inbox']][-2:]")"
@@ -137,7 +147,7 @@ if diff <(cmp_tasks $A) <(cmp_tasks $B); then echo "OK: задачи на $A и 
 for s in $A $B; do echo "$s outbox: $(t $s state | q "sorted(set(o['STATUS'] for o in d['outbox']))")"; done
 
 step "10. Регрессия PR #37 и автор изменения (ADR-018): delete → restore → delete от имени ts_ivan"
-G4=$(t $A task_add '{"title":"TS: удаляет Иван","responsible":"ts_ivan"}' | q "d['guid']")
+G4=$(newtask $A '{"title":"TS: удаляет Иван","responsible":"ts_ivan"}')
 work $A >/dev/null
 t $A task_delete "{\"guid\":\"$G4\",\"as\":\"ts_ivan\"}" >/dev/null; work $A >/dev/null
 t $A task_restore "{\"guid\":\"$G4\"}" >/dev/null; work $A >/dev/null
