@@ -74,7 +74,9 @@ final class ChatGatewayBitrix implements ChatGateway
         // вложения (#25): копия файла в папку чата от имени автора — как «прикрепить с Диска»
         $copies = [];
         foreach ($fileIds as $fileId) {
-            $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, $authorId);
+            // нет прав автора на папку модуля (не сотрудник) — копия от системного пользователя: файл уже
+            // прошёл проверку прав на стенде автора (как откат на администратора в шлюзе задач, ADR-018)
+            $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, $authorId) ?: \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, 0);
             if (!$copy instanceof \Bitrix\Disk\File) {
                 throw new \RuntimeException(sprintf('файл #%d не скопирован в чат задачи #%d', $fileId, $taskId));
             }

@@ -104,6 +104,10 @@ class dsefremov_tasksync extends CModule
         // файлы (#25): новая версия и переименование синхронизируемого файла
         ['disk', 'onAfterAddVersion', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterAddVersion'],
         ['disk', 'onAfterRenameObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterRenameObject'],
+        // вложение задачи сохраняется после OnTaskUpdate
+        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAdd'],
+        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectDelete'],
+        ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAfterDelete'],
         // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
         ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];

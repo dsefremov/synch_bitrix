@@ -13,6 +13,9 @@
 //   reconcile — ночная сверка (cli/reconcile.php --full)
 //   msg_post {"guid":task,"text":..} — сообщение в чат задачи от "as"   msg_edit {"guid":task,"text":..,"new":..}
 //   msg_delete {"guid":task,"text":..} — как в чате (мягкое удаление)
+//   file_upload {"name":..,"content":..|"size":байт} — файл в «Загруженные файлы» пользователя "as"
+//   task_update {"fields":{"FILES":[имена файлов]}} — прикрепить к задаче; msg_post {"files":[имена]} — в сообщение
+//   file_limit {"mb":N} — лимит файла (max_file_size_mb)
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -31,7 +34,7 @@ use Dsefremov\Tasksync\Bitrix\ServiceFactory;
 use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
 
-foreach (['dsefremov.tasksync', 'tasks', 'socialnetwork', 'recyclebin', 'im'] as $m) {
+foreach (['dsefremov.tasksync', 'tasks', 'socialnetwork', 'recyclebin', 'im', 'disk'] as $m) {
     Loader::includeModule($m) || exit("нет модуля $m\n");
 }
 $s = ServiceFactory::get();
@@ -55,6 +58,16 @@ $itemByTitle = static function (int $taskId, string $title) use ($cl): int {
         }
     }
     exit("нет пункта $title\n");
+};
+// файл Диска по имени (последний загруженный с таким именем)
+$fileByName = static fn(string $name): int => (int) (\Bitrix\Main\Application::getConnection()->query(
+    "SELECT ID FROM b_disk_object WHERE TYPE = 3 AND DELETED_TYPE = 0 AND NAME = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql($name) . "' ORDER BY ID DESC LIMIT 1",
+)->fetch()['ID'] ?? exit("нет файла $name\n"));
+$fileInfo = static function (int $id): array {
+    $f = \Bitrix\Disk\File::loadById($id, ['STORAGE']);
+    $path = $_SERVER['DOCUMENT_ROOT'] . \CFile::GetPath((int) $f?->getFileId());
+
+    return ['NAME' => $f?->getName(), 'SIZE' => (int) $f?->getSize(), 'SHA256' => is_file($path) ? substr((string) hash_file('sha256', $path), 0, 16) : null, 'STORAGE' => $f?->getStorage()?->getName(), 'DISK_ID' => $id];
 };
 $chatOf = static fn(int $taskId): int => (int) (\Bitrix\Main\Application::getConnection()->query("SELECT ID FROM b_im_chat WHERE ENTITY_TYPE = 'TASKS_TASK' AND ENTITY_ID = '" . $taskId . "'")->fetch()['ID'] ?? exit("нет чата задачи\n"));
 $messages = static function (int $taskId): array {
@@ -120,6 +133,9 @@ switch ($action) {
                 $f[$k] = array_map($userId, $f[$k]);
             }
         }
+        if (isset($f['FILES'])) {
+            $f['FILES'] = array_map($fileByName, $f['FILES']);
+        }
         foreach (['RESPONSIBLE_ID', 'CREATED_BY'] as $k) {
             if (isset($f[$k])) {
                 $f[$k] = $userId($f[$k]);
@@ -158,7 +174,14 @@ switch ($action) {
         $taskId = $taskByGuid($args);
         $chatId = $chatOf($taskId);
         $author = $userId((string) ($args['as'] ?? 'admin'));
-        $run(static function () use ($chatId, $author, $args, &$out): void {
+        $files = array_map($fileByName, $args['files'] ?? []);
+        $run(static function () use ($chatId, $author, $args, $files, &$out): void {
+            if ($files !== []) { // как «прикрепить с Диска» в чате
+                $r = CIMDisk::UploadFileFromDisk($chatId, array_map(static fn(int $id): string => 'disk' . $id, $files), (string) $args['text'], ['USER_ID' => $author]);
+                $out['ok'] = $out['id'] = (int) ($r['MESSAGE_ID'] ?? 0);
+
+                return;
+            }
             $out['ok'] = $out['id'] = (int) CIMMessenger::Add(['DIALOG_ID' => 'chat' . $chatId, 'MESSAGE_TYPE' => 'X', 'FROM_USER_ID' => $author, 'MESSAGE' => (string) $args['text']]);
         });
         break;
@@ -176,6 +199,21 @@ switch ($action) {
                 ->setContext((new \Bitrix\Im\V2\Service\Context())->setUserId(ActingUser::id()))->delete();
             $out['ok'] = $r->isSuccess() ?: $r->getErrorMessages();
         });
+        break;
+    case 'file_upload':
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $tmp = tempnam(sys_get_temp_dir(), 'ts');
+        file_put_contents($tmp, isset($args['size']) ? random_bytes((int) $args['size']) : (string) ($args['content'] ?? ''));
+        $arr = CFile::MakeFileArray($tmp);
+        $arr['name'] = (string) $args['name'];
+        $folder = \Bitrix\Disk\Driver::getInstance()->getStorageByUserId($uid)->getFolderForUploadedFiles();
+        $file = $folder->uploadFile($arr, ['NAME' => (string) $args['name'], 'CREATED_BY' => $uid], [], true);
+        unlink($tmp);
+        $out['id'] = $file ? (int) $file->getId() : implode('; ', array_map(static fn($e) => $e->getMessage(), $folder->getErrors()));
+        break;
+    case 'file_limit':
+        \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', (string) (int) $args['mb']);
+        $out['limit_mb'] = (int) $args['mb'];
         break;
     case 'reconcile':
         $out['reconcile'] = shell_exec('php -f ' . escapeshellarg($_SERVER['DOCUMENT_ROOT'] . '/local/modules/dsefremov.tasksync/cli/reconcile.php') . ' -- --full 2>&1');
@@ -205,6 +243,13 @@ switch ($action) {
         foreach (WorkgroupTable::getList(['select' => ['ID'], 'filter' => ['%=NAME' => 'TS %']])->fetchAll() as $g) {
             CSocNetGroup::Delete((int) $g['ID']);
         }
+        // полученные файлы в папке модуля на «Общем диске»
+        $root = \Bitrix\Disk\Driver::getInstance()->getStorageByCommonId('shared_files_s1')?->getRootObject();
+        $folder = $root?->getChild(['=NAME' => \Dsefremov\Tasksync\Bitrix\Disk\FileGatewayBitrix::FOLDER, 'TYPE' => 2]);
+        foreach ($folder instanceof \Bitrix\Disk\Folder ? $folder->getChildren(\Bitrix\Disk\Driver::getInstance()->getFakeSecurityContext()) : [] as $child) {
+            $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
+        }
+        \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
         foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner'] as $t) {
             $s->db->execute('DELETE FROM b_tasksync_' . $t);
         }
@@ -234,8 +279,10 @@ foreach (TaskTable::getList(['select' => ['ID'], 'order' => ['ID' => 'ASC']])->f
         $items[] = ['TITLE' => $i['TITLE'], 'PARENT' => $i['PARENT_ID'] > 0 ? ($cl->get($i['PARENT_ID'])['TITLE'] ?? null) : null, 'DONE' => $i['IS_COMPLETE'], 'IMPORTANT' => $i['IS_IMPORTANT'], 'GUID' => $guid('checklist_item', $itemId)];
     }
     $chat = array_map(static fn(array $m): array => ['AUTHOR' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'MESSAGE' => $m['MESSAGE'], 'DELETED' => $m['DEL'] === 'Y',
-        'MARKER' => $m['MARKER'], 'DATE' => gmdate('Y-m-d\\TH:i:s\\Z', (int) $m['TS']), 'GUID' => $guid('chat_message', (int) $m['ID'])], $messages((int) $row['ID']));
-    $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'CHAT' => $chat, 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
+        'MARKER' => $m['MARKER'], 'DATE' => gmdate('Y-m-d\\TH:i:s\\Z', (int) $m['TS']), 'GUID' => $guid('chat_message', (int) $m['ID']),
+        'FILES' => array_map(static fn(array $p): array => $fileInfo((int) $p['PARAM_VALUE']) + ['GUID' => $guid('file', (int) $p['PARAM_VALUE'])],
+            \Bitrix\Main\Application::getConnection()->query("SELECT PARAM_VALUE FROM b_im_message_param WHERE PARAM_NAME = 'FILE_ID' AND MESSAGE_ID = " . (int) $m['ID'])->fetchAll())], $messages((int) $row['ID']));
+    $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'CHAT' => $chat, 'FILES' => array_map(static fn(int $id): array => $fileInfo($id) + ['GUID' => $guid('file', $id)], $t['FILES'] ?? []), 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
         'PRIORITY' => $t['PRIORITY'], 'DEADLINE' => $t['DEADLINE'], 'CREATED_BY' => $login($t['CREATED_BY']), 'RESPONSIBLE' => $login($t['RESPONSIBLE_ID']),
         'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF']];
 }

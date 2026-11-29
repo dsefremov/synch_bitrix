@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Сквозная проверка этапа 3 на двух стендах: чек-листы (#23, ADR-001), чат задачи (#24, ADR-006/007),
+# файлы задач и комментариев (#25, ARCH 3.7). Действия — штатным API портала (фасад чек-листов,
+# CIMMessenger/CIMDisk, Диск, задачи через шлюз модуля), события модуля пишут outbox так же, как из интерфейса.
+# Нужен включённый push-сервер стенда (stands/pull.sh): без него im отключает файлы в чатах.
+#   DOCKER="sudo docker" stands/e2e-entities.sh 2>&1 | tee e2e-entities.log
+set -euo pipefail
+cd "$(dirname "$0")"
+DOCKER=${DOCKER:-docker}; export DOCKER
+A=b24a; B=b24b
+step() { echo; echo "=== $(date +%H:%M:%S) $*"; }
+t() { ./tasks.sh "$@"; }
+q() { python3 -c "
+import json,sys
+raw=sys.stdin.read()
+try: d=json.loads(raw)
+except ValueError: sys.exit('не JSON: '+raw[:600])
+print(eval(sys.argv[1]))" "$@"; }
+work() { ./worker.sh "$1" "${@:2}"; }
+sync() { for i in 1 2 3; do work $A >/dev/null; work $B >/dev/null; done; }
+FAILS=0
+ok() { local what=$1 st=$2 expr=$3; shift 3; if [ "$(t "$st" state | q "bool($expr)" "$@")" = "True" ]; then echo "OK: $what"; else echo "FAIL: $what"; FAILS=$((FAILS+1)); fi; }
+# выражения над задачей с GUID sys.argv[2]
+T="[x for x in d['tasks'] if x['GUID']==sys.argv[2]][0]"
+show_cl() { t "$1" state | q "[(i['TITLE'], i['PARENT'], i['DONE']) for i in $T['CHECKLIST']]" "$2"; }
+show_chat() { t "$1" state | q "[(m['AUTHOR'], m['MESSAGE'][:40], m['DELETED'], bool(m['MARKER']), m['DATE'], [f['NAME'] for f in m['FILES']]) for m in $T['CHAT']]" "$2"; }
+show_files() { t "$1" state | q "[(f['NAME'], f['SIZE'], f['SHA256'], f['STORAGE']) for f in $T['FILES']]" "$2"; }
+
+step "0. Чистое состояние; фоновый воркер cron снят на время сценария"
+for s in $A $B; do
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
+    while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+done
+trap './cron.sh $A $B >/dev/null; t $B file_limit "{\"mb\":100}" >/dev/null' EXIT
+for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done
+work $A --hello >/dev/null; work $B --hello >/dev/null
+t $A user_add '{"login":"ts_ivan","email":"ivan@corp.test","name":"Иван"}' >/dev/null
+t $A user_add '{"login":"ts_oleg","email":"oleg@corp.test","name":"Олег"}' >/dev/null
+G=$(t $A task_add '{"title":"TS: стенд для этапа 3","description":"чек-лист, чат и файлы","responsible":"ts_ivan"}' | q "d['guid']")
+echo "GUID задачи: $G"
+sync
+ok "задача на $B" $B "any(x['GUID']==sys.argv[2] for x in d['tasks'])" "$G"
+
+step "1. #23 Чек-лист: пункты по GUID, быстрый путь по событию пункта"
+t $A cl_add "{\"guid\":\"$G\",\"title\":\"Подготовка\",\"as\":\"ts_ivan\"}" >/dev/null
+t $A cl_add "{\"guid\":\"$G\",\"title\":\"Заказать сервер\",\"parent\":\"Подготовка\",\"as\":\"ts_ivan\"}" >/dev/null
+t $A cl_add "{\"guid\":\"$G\",\"title\":\"Поставить ОС\",\"parent\":\"Подготовка\",\"important\":true,\"as\":\"ts_ivan\"}" >/dev/null
+sync
+echo "чек-лист $A: $(show_cl $A $G)"
+echo "чек-лист $B: $(show_cl $B $G)"
+ok "#23: пункты и иерархия на $B как на $A" $B "sorted((i['TITLE'], i['PARENT']) for i in $T['CHECKLIST'])==[('Заказать сервер','Подготовка'),('Подготовка',None),('Поставить ОС','Подготовка')]" "$G"
+ok "#23: GUID пунктов одинаковые" $B "sorted(i['GUID'] for i in $T['CHECKLIST'])==sorted(json.loads(sys.argv[3]))" "$G" "$(t $A state | q "json.dumps(sorted(i['GUID'] for i in $T['CHECKLIST']))" "$G")"
+t $B cl_update "{\"guid\":\"$G\",\"title\":\"Заказать сервер\",\"fields\":{\"IS_COMPLETE\":true},\"as\":\"ts_ivan\"}" >/dev/null
+sync
+ok "#23: отметка «выполнено» с $B дошла до $A" $A "[i['DONE'] for i in $T['CHECKLIST'] if i['TITLE']=='Заказать сервер']==[True]" "$G"
+
+step "2. #23 Удаление пункта без события (новая карточка сохраняет список целиком) — сверка по активности задачи"
+t $A cl_delete_v2 "{\"guid\":\"$G\",\"title\":\"Поставить ОС\",\"as\":\"ts_ivan\"}" >/dev/null
+sync
+echo "чек-лист $B: $(show_cl $B $G)"
+ok "#23: удалённый на $A пункт удалён на $B (зарегистрирован, но отсутствует = удалён)" $B "'Поставить ОС' not in [i['TITLE'] for i in $T['CHECKLIST']]" "$G"
+echo "ночная сверка $A: $(t $A reconcile | q "d['reconcile'].strip()")"
+ok "#23: ночная сверка ничего лишнего не отправила" $A "not any(o['STATUS'] in ('pending','retry','failed','dead') for o in d['outbox'])"
+
+step "3. #24 Чат задачи: автор по GUID, исходная дата, метка PARAMS[TASKSYNC_GUID]; системные — нет"
+t $A msg_post "{\"guid\":\"$G\",\"text\":\"Сервер заказан, жду счёт\",\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null
+sync
+echo "чат $A: $(show_chat $A $G)"
+echo "чат $B: $(show_chat $B $G)"
+ok "#24: сообщение на $B от ts_ivan, с меткой GUID" $B "[(m['AUTHOR'], m['MESSAGE'], bool(m['MARKER'])) for m in $T['CHAT'] if m['AUTHOR']!='system']==[('ts_ivan','Сервер заказан, жду счёт',True)]" "$G"
+ok "#24: дата сообщения на $B — исходная (как на $A)" $B "[m['DATE'] for m in $T['CHAT'] if m['AUTHOR']!='system']==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([m['DATE'] for m in $T['CHAT'] if m['AUTHOR']!='system'])" "$G")"
+ok "#24: системные сообщения не синхронизируются (на $B только свои системные, без метки и GUID)" $B "all(not m['MARKER'] and m['GUID'] is None for m in $T['CHAT'] if m['AUTHOR']=='system')" "$G"
+
+step "4. #24 Автор — сначала участник задачи (без SKIP_USER_CHECK): на $B Олега сняли, пока его сообщение в пути"
+t $A task_update "{\"guid\":\"$G\",\"fields\":{\"AUDITORS\":[\"ts_oleg\"]}}" >/dev/null; sync
+t $A msg_post "{\"guid\":\"$G\",\"text\":\"Олег: беру установку\",\"as\":\"ts_oleg\"}" >/dev/null
+t $B task_update "{\"guid\":\"$G\",\"fields\":{\"AUDITORS\":[]}}" >/dev/null
+sync
+echo "наблюдатели: $A $(t $A state | q "$T['AUDITORS']" "$G"), $B $(t $B state | q "$T['AUDITORS']" "$G")"
+ok "#24: на $B Олег снова наблюдатель и его сообщение есть" $B "'ts_oleg' in $T['AUDITORS'] and any(m['AUTHOR']=='ts_oleg' and m['MESSAGE']=='Олег: беру установку' for m in $T['CHAT'])" "$G"
+ok "#24: участники сошлись на $A" $A "$T['AUDITORS']==['ts_oleg']" "$G"
+
+step "5. #24 Правка на $B и удаление на $A"
+t $B msg_edit "{\"guid\":\"$G\",\"text\":\"Сервер заказан, жду счёт\",\"new\":\"Сервер заказан, счёт оплачен\",\"as\":\"ts_ivan\"}" | q "d['ok']"
+t $A msg_delete "{\"guid\":\"$G\",\"text\":\"Олег: беру установку\",\"as\":\"ts_oleg\"}" | q "d['ok']"
+sync
+echo "чат $A: $(show_chat $A $G)"
+echo "чат $B: $(show_chat $B $G)"
+ok "#24: правка с $B дошла до $A" $A "any(m['MESSAGE']=='Сервер заказан, счёт оплачен' for m in $T['CHAT'])" "$G"
+ok "#24: удаление с $A дошло до $B" $B "not any(m['MESSAGE']=='Олег: беру установку' and not m['DELETED'] for m in $T['CHAT'])" "$G"
+
+step "6. #25 Файл задачи: содержимое по подписанной ссылке, проверка sha256, Диск получателя"
+t $A file_upload '{"name":"смета.txt","content":"итого 100500 руб.","as":"ts_ivan"}' >/dev/null
+t $A task_update "{\"guid\":\"$G\",\"as\":\"ts_ivan\",\"fields\":{\"FILES\":[\"смета.txt\"]}}" >/dev/null
+sync
+echo "файлы $A: $(show_files $A $G)"
+echo "файлы $B: $(show_files $B $G)"
+ok "#25: файл на $B — тот же sha256, на «Общем диске» в папке модуля" $B "[(f['NAME'], f['SHA256'], f['STORAGE']) for f in $T['FILES']]==[('смета.txt', json.loads(sys.argv[3]), 'Общий диск')]" "$G" "$(t $A state | q "json.dumps([f['SHA256'] for f in $T['FILES']][0])" "$G")"
+
+step "7. #25 Без дублей: тот же файл во второй задаче — повторно не переносится"
+G2=$(t $A task_add '{"title":"TS: вторая задача с тем же файлом","responsible":"ts_ivan"}' | q "d['guid']"); sync
+t $A task_update "{\"guid\":\"$G2\",\"as\":\"ts_ivan\",\"fields\":{\"FILES\":[\"смета.txt\"]}}" >/dev/null
+sync
+ok "#25: на $B вторая задача прикрепила тот же файл Диска (DISK_ID совпадает)" $B "[f['DISK_ID'] for f in $T['FILES']]==[f['DISK_ID'] for f in [x for x in d['tasks'] if x['GUID']==sys.argv[3]][0]['FILES']]" "$G" "$G2"
+ok "#25: файл зарегистрирован один раз" $B "len([r for r in d['registry'] if r['ENTITY_TYPE']=='file'])==1"
+
+step "8. #25 Вложение комментария: копия в папку чата, тот же GUID"
+t $A file_upload '{"name":"фото-стойки.jpg","content":"JPEG: стойка 42U","as":"ts_ivan"}' >/dev/null
+t $A msg_post "{\"guid\":\"$G\",\"text\":\"Фото стойки\",\"files\":[\"фото-стойки.jpg\"],\"as\":\"ts_ivan\"}" | q "d['ok']" >/dev/null
+sync
+echo "чат $B: $(show_chat $B $G)"
+ok "#25: сообщение с файлом на $B, файл в хранилище мессенджера, sha256 как на $A" $B "[[f['NAME'], f['SHA256'], f['STORAGE']] for m in $T['CHAT'] for f in m['FILES']]==json.loads(sys.argv[3])" "$G" "$(t $A state | q "json.dumps([(f['NAME'], f['SHA256'], f['STORAGE']) for m in $T['CHAT'] for f in m['FILES']])" "$G")"
+
+step "9. #25 Больше лимита (на $B лимит 1 МБ): failed с причиной, задача — без файла; правка на $B его не открепляет"
+t $B file_limit '{"mb":1}' >/dev/null
+t $A file_upload '{"name":"образ-диска.bin","size":1500000,"as":"ts_ivan"}' >/dev/null
+t $A task_update "{\"guid\":\"$G\",\"as\":\"ts_ivan\",\"fields\":{\"FILES\":[\"смета.txt\",\"образ-диска.bin\"],\"TITLE\":\"TS: стенд для этапа 3 (+образ)\"}}" >/dev/null
+sync
+echo "файлы $B: $(show_files $B $G)"
+echo "сигнал $B: $(t $B state | q "[s['MESSAGE'] for s in d['signals'] if s['CODE']=='file_too_large']")"
+ok "#25: на $B сигнал file_too_large с именем и лимитом" $B "any(s['CODE']=='file_too_large' and 'образ-диска.bin' in s['MESSAGE'] and 'больше лимита' in s['MESSAGE'] for s in d['signals'])"
+ok "#25: задача на $B обновилась без большого файла" $B "$T['TITLE']=='TS: стенд для этапа 3 (+образ)' and [f['NAME'] for f in $T['FILES']]==['смета.txt']" "$G"
+t $B task_update "{\"guid\":\"$G\",\"fields\":{\"PRIORITY\":2},\"as\":\"ts_ivan\"}" >/dev/null; sync
+ok "#25: правка на $B не открепила на $A файл, которого на $B нет" $A "sorted(f['NAME'] for f in $T['FILES'])==['образ-диска.bin','смета.txt'] and $T['PRIORITY']==2" "$G"
+
+step "10. #25 Открепление с $B: на $A откреплён, с Диска не удалён"
+t $B task_update "{\"guid\":\"$G2\",\"fields\":{\"FILES\":[]},\"as\":\"ts_ivan\"}" >/dev/null; sync
+ok "#25: на $A вторая задача без файла" $A "[x for x in d['tasks'] if x['GUID']==sys.argv[2]][0]['FILES']==[]" "$G2"
+ok "#25: файл остался прикреплён к первой задаче на $A" $A "'смета.txt' in [f['NAME'] for f in $T['FILES']]" "$G"
+
+step "11. Итог: очереди"
+for s in $A $B; do echo "$s outbox: $(t $s state | q "sorted(set((o['ENTITY_TYPE'], o['STATUS']) for o in d['outbox']))")"; done
+ok "на $A нет dead/retry" $A "not any(o['STATUS'] in ('dead','retry','waiting_dep') for o in d['outbox'])"
+ok "на $B нет dead/retry" $B "not any(o['STATUS'] in ('dead','retry','waiting_dep') for o in d['outbox'])"
+for s in $A $B; do echo "$s ID задачи: $(t $s state | q "$T['ID']" "$G")"; done
+echo "G=$G G2=$G2"
+echo
+[ "$FAILS" -eq 0 ] && echo "ИТОГ: все проверки OK" || { echo "ИТОГ: FAIL=$FAILS"; exit 1; }

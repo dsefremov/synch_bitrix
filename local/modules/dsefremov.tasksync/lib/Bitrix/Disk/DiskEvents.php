@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Bitrix\Disk;
 
 use Bitrix\Main\Event;
+use Dsefremov\Tasksync\Bitrix\ActingUser;
 use Dsefremov\Tasksync\Bitrix\ServiceFactory;
 use Dsefremov\Tasksync\Entity\File\FileHandler;
+use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Module;
 use Dsefremov\Tasksync\Sync\SyncContext;
@@ -31,6 +33,59 @@ final class DiskEvents
         $object = $event instanceof Event ? $event->getParameter(0) : $event;
         if ($object instanceof \Bitrix\Disk\File) {
             self::record((int) $object->getId());
+        }
+    }
+
+    /**
+     * ORM AttachedObject::OnAfterAdd (и открепление): новое вложение задачи сохраняется после OnTaskUpdate (в момент события
+     * задачи его ещё нет) — задача уходит ещё раз с актуальными вложениями (лишнее отсечёт отпечаток снимка)
+     */
+    public static function onAttachedObjectAdd(mixed $event): void
+    {
+        $fields = $event instanceof Event ? $event->getParameter('fields') : null;
+        if (!\is_array($fields) || ($fields['MODULE_ID'] ?? null) !== 'tasks' || ($fields['ENTITY_TYPE'] ?? null) !== \Bitrix\Tasks\Integration\Disk\Connector\Task::class) {
+            return;
+        }
+        $taskId = (int) ($fields['ENTITY_ID'] ?? 0);
+        if ($taskId <= 0 || SyncContext::isApplying()) {
+            return;
+        }
+        try {
+            $f = ServiceFactory::get();
+            if ($f->node->registry->findByLocal(TaskHandler::TYPE, $taskId) !== null) {
+                $f->recorder->onLocalChange(TaskHandler::TYPE, $taskId, Envelope::OP_UPSERT, ActingUser::current());
+            }
+        } catch (\Throwable $e) {
+            AddMessage2Log(sprintf('[tasksync] вложение задачи %d: %s', $taskId, $e->getMessage()), Module::ID);
+        }
+    }
+
+    /** @var array<int, int> вложение → задача (между OnDelete и OnAfterDelete строки уже нет) */
+    private static array $detaching = [];
+
+    /** ORM AttachedObject::OnDelete: запомнить задачу открепляемого вложения */
+    public static function onAttachedObjectDelete(mixed $event): void
+    {
+        $primary = $event instanceof Event ? $event->getParameter('id') : null;
+        $id = (int) (\is_array($primary) ? ($primary['ID'] ?? 0) : $primary);
+        if ($id <= 0) {
+            return;
+        }
+        $row = \Bitrix\Main\Application::getConnection()->query('SELECT MODULE_ID, ENTITY_TYPE, ENTITY_ID FROM b_disk_attached_object WHERE ID = ' . $id)->fetch();
+        if (\is_array($row) && $row['MODULE_ID'] === 'tasks' && $row['ENTITY_TYPE'] === \Bitrix\Tasks\Integration\Disk\Connector\Task::class) {
+            self::$detaching[$id] = (int) $row['ENTITY_ID'];
+        }
+    }
+
+    /** ORM AttachedObject::OnAfterDelete: открепление сохраняется после OnTaskUpdate — задача уходит ещё раз */
+    public static function onAttachedObjectAfterDelete(mixed $event): void
+    {
+        $primary = $event instanceof Event ? $event->getParameter('id') : null;
+        $id = (int) (\is_array($primary) ? ($primary['ID'] ?? 0) : $primary);
+        $taskId = self::$detaching[$id] ?? 0;
+        unset(self::$detaching[$id]);
+        if ($taskId > 0) {
+            self::onAttachedObjectAdd(new Event('disk', 'detach', ['fields' => ['MODULE_ID' => 'tasks', 'ENTITY_TYPE' => \Bitrix\Tasks\Integration\Disk\Connector\Task::class, 'ENTITY_ID' => $taskId]]));
         }
     }
 
