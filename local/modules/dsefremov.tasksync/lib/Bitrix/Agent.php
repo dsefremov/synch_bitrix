@@ -42,6 +42,7 @@ final class Agent
                 max(1, (int) Option::get(Module::ID, 'outbox_batch_size', '50')),
             );
             $worker->helloIfDue();
+            $s->checklistWatch?->tick(); // удаления пунктов без события (ADR-031)
             for ($i = 0; $i < 20; ++$i) { // до 20 пачек за запуск агента
                 $stats = $worker->runOnce();
                 if ($stats['sent'] + $stats['failed'] === 0) {

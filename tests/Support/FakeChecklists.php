@@ -69,6 +69,17 @@ final class FakeChecklists implements ChecklistGateway
         $this->fire('update', $itemId, $row['TASK_ID']);
     }
 
+    /** Удаление без события пункта и без активности задачи (ядро 26.1100: сохранение карточки V2) */
+    public function silentDelete(int $itemId): void
+    {
+        foreach ($this->rows as $id => $row) {
+            if ($row['PARENT_ID'] === $itemId) {
+                $this->silentDelete($id);
+            }
+        }
+        unset($this->rows[$itemId]);
+    }
+
     public function delete(int $itemId): void
     {
         $taskId = $this->rows[$itemId]['TASK_ID'] ?? 0;

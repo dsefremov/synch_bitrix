@@ -56,6 +56,7 @@ final class ServiceFactory
     public ?NoteStore $stubNotes = null;
     /** сверка чек-листов (#23): по активности задачи и ночью; null — задачи не синхронизируются */
     public ?ChecklistReconciler $checklists = null;
+    public ?\Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch $checklistWatch = null;
 
     private function __construct()
     {
@@ -117,6 +118,19 @@ final class ServiceFactory
         $this->recorder = new ChangeRecorder($this->node);
         if (isset($checklistGateway)) {
             $this->checklists = new ChecklistReconciler($this->node, $this->recorder, $checklistGateway, $this->node->owners);
+            // tasks 26.1100: удаление пункта в новой карточке видно только по ревизии чек-листа (ADR-031)
+            $db = $this->db;
+            $this->checklistWatch = new \Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch($this->node, $this->checklists, static function () use ($db): array {
+                if ($db->fetchOne("SELECT 1 AS X FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'b_tasks_checklist_revision'") === null) {
+                    return []; // ядро до ревизий чек-листа: хватает ACTIVITY_DATE
+                }
+                $out = [];
+                foreach ($db->fetchAll("SELECT ENTITY_ID, REVISION FROM b_tasks_checklist_revision WHERE ENTITY_TYPE = 'task'") as $row) {
+                    $out[(int) $row['ENTITY_ID']] = (int) $row['REVISION'];
+                }
+
+                return $out;
+            });
         }
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {

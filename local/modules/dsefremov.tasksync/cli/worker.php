@@ -49,6 +49,11 @@ try {
     $until = time() + $loop;
     $worker->helloIfDue(isset($opts['hello']));
     do {
+        try {
+            $s->checklistWatch?->tick(); // удаления пунктов без события (ADR-031) — до отправки, в этот же проход
+        } catch (\Throwable $e) {
+            echo 'checklist watch: ', $e->getMessage(), "\n";
+        }
         $stats = $worker->runOnce();
         Dsefremov\Tasksync\Sync\Heartbeat::beatCron($s->node);
         $worker->helloIfDue();

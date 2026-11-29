@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Tests\Unit;
 
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Tests\Support\Pair;
 use Dsefremov\Tasksync\Tests\Support\TestNode;
@@ -85,6 +86,33 @@ final class ChecklistSyncTest extends TestCase
         self::assertSame([], $this->p->b->checklists->rows);
         self::assertSame([], $this->p->b->node->signalLog->recent(10, 'outbox_dead'));
         self::assertSame([], $this->p->a->node->signalLog->recent(10, 'outbox_dead'));
+    }
+
+    public function testDeleteWithoutActivityIsFoundByChecklistRevisionWatch(): void
+    {
+        $root = $this->p->a->checklists->add($this->taskA, 0, self::item('Чек-лист', sort: 0));
+        $drop = $this->p->a->checklists->add($this->taskA, $root, self::item('удалить', sort: 1));
+        $this->p->sync();
+        $dropB = (int) $this->p->b->localIdOf($this->p->a->guidOf($drop, ChecklistHandler::TYPE));
+        $revisions = [];
+        $watch = new ChecklistRevisionWatch($this->p->a->node, $this->p->a->checklistReconciler, static function () use (&$revisions): array {
+            return $revisions;
+        });
+        self::assertSame(0, $watch->tick(), 'ревизий нет — сверять нечего');
+
+        // ядро 26.1100: карточка V2 сохраняет список без пункта — ни события пункта, ни ACTIVITY_DATE, только ревизия
+        $this->p->advance(5);
+        $this->p->a->checklists->silentDelete($drop);
+        $revisions = [$this->taskA => 1, 999999 => 3]; // 999999 — задача вне синхронизации: пропускается
+        self::assertSame(1, $watch->tick(), 'первая ревизия задачи — сверка');
+        $this->p->sync();
+        self::assertNull($this->p->b->checklists->get($dropB), 'удаление дошло');
+        self::assertSame(0, $watch->tick(), 'ревизия не менялась — без повторной сверки');
+
+        $revisions[$this->taskA] = 2;
+        self::assertSame(1, $watch->tick());
+        self::assertSame(2, $this->p->a->node->cursors->get(ChecklistRevisionWatch::CURSOR_PREFIX . $this->taskA));
+        self::assertSame(0, $this->p->a->node->cursors->get(ChecklistRevisionWatch::CURSOR_PREFIX . '999999'));
     }
 
     public function testNightlyReconcileCatchesSilentEdit(): void
