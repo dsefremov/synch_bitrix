@@ -4,6 +4,7 @@
 # решения, остальное расходится в обе стороны без дублей; повтор всех фаз ничего не меняет.
 #   DOCKER="sudo docker" stands/e2e-initial.sh 2>&1 | tee e2e-initial.log
 set -euo pipefail
+shopt -s lastpipe  # провал okj в конвейере учитывается в ИТОГ
 cd "$(dirname "$0")"
 DOCKER=${DOCKER:-docker}; export DOCKER
 A=b24a; B=b24b
