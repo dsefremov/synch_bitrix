@@ -97,6 +97,12 @@ final class TestNode
                 }
             },
         );
+        // как socialnetwork OnSocNetGroupUpdate / OnSocNetUserToGroup*: только группы, известные модулю (ADR-033)
+        $this->groups->listen(function (int $id): void {
+            if (!SyncContext::isApplying() && $this->node->registry->findByLocal(GroupHandler::TYPE, $id) !== null) {
+                $this->events[] = $this->recorder->onLocalChange(GroupHandler::TYPE, $id, 'upsert', $this->tasks->currentUser);
+            }
+        });
         $this->tasks->listen(function (string $op, int $id): void {
             $this->events[] = $this->recorder->onLocalChange(TaskHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',
