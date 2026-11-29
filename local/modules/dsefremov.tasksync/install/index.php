@@ -86,9 +86,22 @@ class dsefremov_tasksync extends CModule
         return true;
     }
 
+    /** Обработчики модуля tasks (#21–#22); подписки im/disk добавят этапы чата и файлов */
+    public const TASK_EVENTS = [
+        ['tasks', 'OnTaskAdd', 'onTaskAdd'],
+        ['tasks', 'OnTaskUpdate', 'onTaskUpdate'],
+        ['tasks', 'OnTaskDelete', 'onTaskDelete'],
+        // восстановление из корзины приходит только ORM-событием (см. TaskEvents)
+        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task::OnAfterUpdate', 'onOrmAfterUpdate'],
+    ];
+
     public function InstallEvents(): bool
     {
-        // Ядро готово (EntityHandler, ARCH 3.10); подписки tasks/im/disk добавят этапы задач, чата и файлов.
+        $em = \Bitrix\Main\EventManager::getInstance();
+        foreach (self::TASK_EVENTS as [$module, $event, $method]) {
+            $em->registerEventHandler($module, $event, $this->MODULE_ID, \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, $method);
+        }
+
         return true;
     }
 

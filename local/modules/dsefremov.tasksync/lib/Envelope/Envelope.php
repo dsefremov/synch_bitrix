@@ -13,8 +13,8 @@ use Dsefremov\Tasksync\Guid\Uuid;
  *
  * Сверх списка ARCH добавлены `seq` (порядковый номер направления, 3.13.2) и `hlc` (метка операции,
  * нужна надгробию на получателе) — ADR-010, схема остаётся `tasksync.envelope/1` (релизов ещё не было).
- * Операции: upsert, delete, restore (восстановление после удаления, `ref.deleted_hlc` — какое надгробие
- * снимается, ADR-011) и служебная gap (seq, которого получатель не дождётся, `ref.event_id`, ADR-012).
+ * Операции: upsert, delete (`ref.deleted_hlc` — метка удаления: повторное удаление после restore имеет
+ * другой op_key), restore (восстановление после удаления, `ref.deleted_hlc` — какое надгробие снимается, ADR-011) и служебная gap (seq, которого получатель не дождётся, `ref.event_id`, ADR-012).
  */
 final readonly class Envelope
 {
@@ -34,7 +34,7 @@ final readonly class Envelope
      * @param array<string, array{v: mixed, hlc: Hlc}> $fields
      * @param list<string>                             $dependsOn GUID
      * @param list<array<string, mixed>>               $files     метаданные файлов (этап файлов)
-     * @param array<string, string>                    $ref       restore: deleted_hlc; gap: event_id, reason
+     * @param array<string, string>                    $ref       delete, restore: deleted_hlc; gap: event_id, reason
      */
     public function __construct(
         public string $eventId,
@@ -57,7 +57,7 @@ final readonly class Envelope
     /**
      * op_key = sha256(entity_type|guid|op|base_version|payload_hash) (ARCH.md 3.5)
      *
-     * ref входит в payload только непустым — для upsert/delete ключ прежний.
+     * ref входит в payload только непустым — для upsert ключ прежний.
      *
      * @param array<string, array{v: mixed, hlc: Hlc}> $fields
      * @param array<string, string>                    $ref

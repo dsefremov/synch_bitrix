@@ -92,6 +92,8 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 | `stands/worker.sh <стенд> [--hello]` | один прогон воркера вручную |
 | `stands/stub.sh <стенд> add/update/delete/restore/echo/state/caps/replay/reset/dead/heartbeat_age` | заметки-заглушки `stub_note` и состояние реестра, очередей, курсоров, журнала конфликтов, списка «грязных» GUID и сигналов (JSON); `dead` и `heartbeat_age` — имитации только для стендов |
 | `stands/e2e-stub.sh` | сквозной сценарий: доставка в обе стороны, эхо, сжатие, конфликт, недоступность пира, повторная доставка, удаление против правки, hello, ротация ключа, restore (ADR-011), dead → gap (ADR-012), несовпадение `primary_node` (ADR-013), пульс (ADR-014) |
+| `stands/tasks.sh <стенд> user_add/group_add/task_add/task_update/task_delete/task_restore/limit/reset/state` | задачи, пользователи и группы штатным API портала (CTaskItem, CUser, CSocNetGroup, Recyclebin) — события модуля срабатывают как из интерфейса; `state` — задачи (ссылки логинами), корзина, пользователи, группы, реестр, очереди, журналы; `reset` — только тестовые стенды (все задачи, пользователи `ts_*`, группы «TS *») |
+| `stands/e2e-tasks.sh` | этап 3: сопоставление и автосоздание пользователей и групп, задача с UF/тегами/участниками, подзадача, правки в обе стороны без петли, LWW заголовка и слияние множеств, корзина и восстановление, удаление против правки, лимит автосоздания |
 | `stands/transport-check.sh <стенд>` | коды ответа пира на неподписанные, испорченные, старые, повторные и HTTP-запросы |
 
 `PRIMARY_OVERRIDE_FOR=<стенд> PRIMARY_OVERRIDE=<узел> pair.sh …` — записать одному стенду другой `primary_node` (проверка ADR-013).

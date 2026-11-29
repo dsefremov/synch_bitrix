@@ -329,11 +329,17 @@ final class Receiver
         if ($record !== null && $record->isDeleted()) {
             // правка против удаления: удаление побеждает, правка — в журнал
             $deletedAt = $record->hlcDeleted ?? new Hlc(0, 0, $this->node->nodeId);
+            // конверт несёт полное состояние: в журнал — только поля, изменённые после известной нам версии
+            $known = $this->node->state->fields($record->guid);
+            $logged = 0;
             foreach ($e->fields as $name => $f) {
-                $this->node->conflicts->record($record->guid, $e->entityType, $name, SqlConflictLog::RULE_DELETE_WINS, $deletedAt, $f['hlc'], $f['v']);
+                if (!isset($known[$name]) || $f['hlc']->compare($known[$name]->hlc) > 0) {
+                    $this->node->conflicts->record($record->guid, $e->entityType, $name, SqlConflictLog::RULE_DELETE_WINS, $deletedAt, $f['hlc'], $f['v']);
+                    ++$logged;
+                }
             }
 
-            return ['status' => SqlInbox::CONFLICT, 'action' => 'ignored_deleted', 'conflicts' => \count($e->fields)];
+            return ['status' => $logged > 0 ? SqlInbox::CONFLICT : SqlInbox::SKIPPED, 'action' => 'ignored_deleted', 'conflicts' => $logged];
         }
         $local = $record?->localId !== null ? $handler->snapshot($record->localId) : null;
         if ($record !== null && $local !== null && !$matched) {
@@ -407,8 +413,8 @@ final class Receiver
         $this->rememberPeerVersion($e->guid, $e, $after === null ? null : ChangeRecorder::fingerprint($after));
 
         return [
-            'status' => $conflicts > 0 ? SqlInbox::CONFLICT : ($action === 'none' ? SqlInbox::SKIPPED : SqlInbox::APPLIED),
-            'action' => $action,
+            'status' => $conflicts > 0 ? SqlInbox::CONFLICT : ($action === 'none' && !$matched ? SqlInbox::SKIPPED : SqlInbox::APPLIED),
+            'action' => $matched ? 'matched' : $action,
             'conflicts' => $conflicts,
         ];
     }

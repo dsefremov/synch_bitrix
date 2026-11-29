@@ -7,13 +7,22 @@ namespace Dsefremov\Tasksync\Bitrix;
 use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
+use Bitrix\Main\Loader;
+use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
+use Dsefremov\Tasksync\Bitrix\Tasks\GroupGatewayBitrix;
+use Dsefremov\Tasksync\Bitrix\Tasks\UserGatewayBitrix;
 use Dsefremov\Tasksync\Clock\SystemTimeSource;
+use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
 use Dsefremov\Tasksync\Entity\Stub\NoteStore;
+use Dsefremov\Tasksync\Entity\Task\TaskHandler;
+use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Module;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
+use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Transport\CurlPeerClient;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
 use Dsefremov\Tasksync\Transport\SqlNonceStore;
@@ -54,6 +63,14 @@ final class ServiceFactory
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };
+        // задачи, пользователи, группы (#20–#22): после узла — обработчикам нужен реестр GUID
+        if (Option::get(Module::ID, 'enable_task_sync', 'Y') === 'Y' && Loader::includeModule('tasks') && Loader::includeModule('socialnetwork')) {
+            $refs = new NodeRefs($this->node);
+            $limit = (int) Option::get(Module::ID, 'autocreate_user_limit', (string) AutocreateLimit::DEFAULT_LIMIT);
+            $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit)));
+            $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
+            $this->handlers->register(new TaskHandler(new ClassicTaskGateway(), $refs));
+        }
         $this->recorder = new ChangeRecorder($this->node);
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {

@@ -148,6 +148,24 @@ final class TaskSyncTest extends TestCase
         self::assertArrayHasKey($idB, $p->b->tasks->bin);
     }
 
+    public function testSecondDeleteAfterRestoreIsNotDroppedAsDuplicate(): void
+    {
+        $p = new Pair();
+        $idA = $p->a->tasks->add(['TITLE' => 'дважды', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $p->sync();
+        $idB = (int) $p->b->localIdOf($p->a->guidOf($idA, TaskHandler::TYPE));
+        foreach ([1, 2] as $round) {
+            $p->advance(5);
+            $p->a->tasks->delete($idA);
+            $p->sync();
+            self::assertNull($p->b->tasks->get($idB), "удаление №$round дошло");
+            $p->advance(5);
+            $p->a->tasks->restore($idA);
+            $p->sync();
+            self::assertNotNull($p->b->tasks->get($idB), "восстановление №$round дошло");
+        }
+    }
+
     public function testDeleteBeatsConcurrentEdit(): void
     {
         $p = new Pair();
@@ -164,8 +182,8 @@ final class TaskSyncTest extends TestCase
 
         self::assertNull($p->a->tasks->get($idA));
         self::assertNull($p->b->tasks->get($idB), 'удаление побеждает');
-        $rules = array_column(array_merge($p->a->node->conflicts->forGuid($guid), $p->b->node->conflicts->forGuid($guid)), 'rule');
-        self::assertContains('delete_wins', $rules);
+        $logged = array_merge($p->a->node->conflicts->forGuid($guid), $p->b->node->conflicts->forGuid($guid));
+        self::assertSame([['TITLE', 'delete_wins']], array_map(static fn(array $c): array => [$c['field'], $c['rule']], $logged), 'в журнале только изменённое поле');
     }
 
     public function testAutocreateLimitStopsAndReports(): void

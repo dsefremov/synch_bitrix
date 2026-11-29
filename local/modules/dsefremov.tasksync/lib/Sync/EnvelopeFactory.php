@@ -63,6 +63,8 @@ final class EnvelopeFactory
                 }
             } else {
                 $hlc = $record->hlcDeleted ?? $node->clock->now();
+                // метка удаления в op_key: повторное удаление после restore — новая операция, а не дубль
+                $ref = ['deleted_hlc' => (string) $hlc];
             }
             $version = $state->localVersion + 1;
             $node->state->save($record->guid, new SyncState(
