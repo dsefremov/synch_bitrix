@@ -32,6 +32,11 @@
 //          пользователя, как карточка задачи (AddReminderCommand, событие OnTaskReminderAdd)
 //   rem_update {"guid":..,"login":..,"index":N,"item":{..}} / rem_delete {"guid":..,"login":..,"index":N} — как карточка
 //          (UpdateReminderCommand / DeleteReminderCommand: событий нет, ADR-034); index — по порядку ID
+//   im_since {"since":ID} — сообщения im после ID: колокольчик (кому, от кого, событие, текст) и чаты задач (задача, автор,
+//          системное ли, метка модуля); "max_id" — последний ID (метка для следующего шага)
+//   counters {"logins":[..]} — счётчики задач пользователей (b_tasks_scorer: просроченные и прочие ненулевые)
+//   outbox_replay {"guid":..} — только стенды: последнюю отправленную запись GUID снова в pending (повтор того же конверта)
+//   user_add {"admin":true} — в группе администраторов (может править любую задачу)
 //   user_add: пароль из STUB_SECRET (окружение, см. tasks.sh), иначе случайный
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
@@ -166,7 +171,7 @@ switch ($action) {
             // сотрудник (подразделение), как на портале: im 26.1500 не пускает экстранет-пользователя без подразделения в чат задачи
             'UF_DEPARTMENT' => [(int) ($args['department'] ?? 1)],
             // "employee":true — в группе «Сотрудники» сайта, как приглашённый через интерфейс: может войти и открыть /company/
-            'GROUP_ID' => ($args['employee'] ?? false) ? [(int) (\Bitrix\Main\GroupTable::getList(['select' => ['ID'], 'filter' => ['=STRING_ID' => 'EMPLOYEES_' . CSite::GetDefSite()]])->fetch()['ID'] ?? 0)] : []]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
+            'GROUP_ID' => ($args['admin'] ?? false) ? [1] : (($args['employee'] ?? false) ? [(int) (\Bitrix\Main\GroupTable::getList(['select' => ['ID'], 'filter' => ['=STRING_ID' => 'EMPLOYEES_' . CSite::GetDefSite()]])->fetch()['ID'] ?? 0)] : [])]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
         break;
     case 'group_add':
         $subject = CSocNetGroupSubject::GetList(['SORT' => 'ASC'], [], false, false, ['ID'])->Fetch();
@@ -216,6 +221,37 @@ switch ($action) {
             $out['ok'] = $result->isSuccess();
             $out['errors'] = $result->getErrorMessages();
         });
+        break;
+    case 'im_since':
+        $c = \Bitrix\Main\Application::getConnection();
+        $since = (int) ($args['since'] ?? 0);
+        $out['max_id'] = (int) ($c->query('SELECT MAX(ID) AS M FROM b_im_message')->fetch()['M'] ?? 0);
+        $out['bell'] = [];
+        $out['chat'] = [];
+        foreach ($c->query('SELECT m.ID, m.AUTHOR_ID, m.NOTIFY_MODULE, m.NOTIFY_EVENT, m.NOTIFY_TAG, m.MESSAGE, ch.TYPE AS CT, ch.AUTHOR_ID AS OWNER, ch.ENTITY_TYPE, ch.ENTITY_ID,'
+            . " (SELECT PARAM_VALUE FROM b_im_message_param WHERE MESSAGE_ID = m.ID AND PARAM_NAME = 'TASKSYNC_GUID' LIMIT 1) AS MARKER"
+            . ' FROM b_im_message m JOIN b_im_chat ch ON ch.ID = m.CHAT_ID WHERE m.ID > ' . $since . ' ORDER BY m.ID')->fetchAll() as $m) {
+            $text = mb_substr(trim(preg_replace('/\s+/u', ' ', strip_tags((string) $m['MESSAGE']))), 0, 160);
+            if ($m['CT'] === 'S') {
+                $out['bell'][] = ['ID' => (int) $m['ID'], 'TO' => $login((int) $m['OWNER']), 'FROM' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'MODULE' => $m['NOTIFY_MODULE'], 'EVENT' => $m['NOTIFY_EVENT'], 'TAG' => $m['NOTIFY_TAG'], 'TEXT' => $text];
+            } elseif ($m['ENTITY_TYPE'] === 'TASKS_TASK') {
+                $out['chat'][] = ['ID' => (int) $m['ID'], 'TASK' => $s->node->registry->findByLocal('task', (int) $m['ENTITY_ID'])?->guid, 'AUTHOR' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'SYNCED' => $m['MARKER'] !== null, 'TEXT' => $text];
+            }
+        }
+        break;
+    case 'counters':
+        $out['counters'] = [];
+        foreach ((array) ($args['logins'] ?? []) as $l) {
+            $rows = \Bitrix\Main\Application::getConnection()->query('SELECT TYPE, SUM(VALUE) AS V FROM b_tasks_scorer WHERE USER_ID = ' . $userId((string) $l) . " AND VALUE > 0 AND TYPE NOT LIKE 'flag%' GROUP BY TYPE ORDER BY TYPE")->fetchAll();
+            $out['counters'][$l] = array_column($rows, 'V', 'TYPE');
+        }
+        break;
+    case 'outbox_replay':
+        $g = (string) ($args['guid'] ?? '');
+        $row = $s->db->fetchOne("SELECT ID FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = 'sent' ORDER BY ID DESC LIMIT 1", [str_replace('-', '', $g)]);
+        $row !== null || exit("нет отправленной записи\n");
+        $s->db->execute("UPDATE b_tasksync_outbox SET STATUS = 'pending', ATTEMPTS = 0, NEXT_ATTEMPT_AT = 0 WHERE ID = ?", [(int) $row['ID']]);
+        $out['replay'] = (int) $row['ID'];
         break;
     case 'access':
         $id = $taskByGuid($args);
