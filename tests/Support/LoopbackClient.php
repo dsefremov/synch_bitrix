@@ -29,6 +29,10 @@ final class LoopbackClient implements PeerClient
     /** испортить скачиваемое содержимое (проверка sha256 у получателя) */
     public bool $corruptDownloads = false;
     public int $downloads = 0;
+    /** @var (\Closure(): void)|null проверка в момент скачивания (например, что транзакция получателя закрыта) */
+    public ?\Closure $onDownload = null;
+    /** ответ пира на скачивание вместо файла (503 — пир недоступен, 404 — нет файла) */
+    public ?int $downloadStatus = null;
 
     public function __construct(
         private readonly TestNode $peer,
@@ -80,7 +84,13 @@ final class LoopbackClient implements PeerClient
             return new PeerResponse($result['status'], (string) json_encode($result['body']));
         }
         if (filesize($result['file']) > $maxBytes) {
-            return new PeerResponse(0, '', 'больше лимита');
+            return new PeerResponse(413, '', 'больше лимита');
+        }
+        if ($this->onDownload !== null) {
+            ($this->onDownload)();
+        }
+        if ($this->downloadStatus !== null) {
+            return new PeerResponse($this->downloadStatus, '', 'HTTP ' . $this->downloadStatus);
         }
         ++$this->downloads;
         $content = (string) file_get_contents($result['file']);

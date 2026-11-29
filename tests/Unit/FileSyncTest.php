@@ -55,6 +55,15 @@ final class FileSyncTest extends TestCase
         return \is_numeric($row['C'] ?? null) ? (int) $row['C'] : -1;
     }
 
+    /** @return array{status: string, attempts: int, next_at: int, error: string|null} */
+    private function jobB(string $guid): array
+    {
+        $job = $this->p->b->node->fileJobs->find($guid);
+        self::assertNotNull($job, 'задание скачивания на B');
+
+        return $job;
+    }
+
     /** @return list<string> */
     private function attachedOnB(): array
     {
@@ -175,6 +184,12 @@ final class FileSyncTest extends TestCase
         $f = $this->p->a->files->upload('фото.jpg', 'JPEG');
         $msgA = $this->p->a->chat->post($this->taskA, $this->ivanA, 'вот фото', fileIds: [$this->p->a->files->copy($f)]);
         $this->p->sync();
+        // файл качается после коммита приёма (ADR-022); сообщение ждёт его повтором доставки — в im файл
+        // к готовому сообщению не добавить
+        self::assertNull($this->p->b->localIdOf($this->p->a->guidOf($msgA, ChatMessageHandler::TYPE)), 'сообщение ждёт вложение');
+        self::assertSame(1, $this->p->toA->downloads, 'файл уже скачан');
+        $this->p->advance(30);
+        $this->p->sync();
 
         $msgB = (int) $this->p->b->localIdOf($this->p->a->guidOf($msgA, ChatMessageHandler::TYPE));
         $copyB = $this->p->b->chat->rows[$msgB]['FILE_IDS'];
@@ -193,6 +208,91 @@ final class FileSyncTest extends TestCase
         self::assertSame('вот фото (подпись)', $this->p->a->chat->rows[$msgA]['MESSAGE']);
         self::assertSame(1, self::fileGuids($this->p->b), 'копия в чате B не стала новым файлом');
         self::assertSame($calls + 1, $this->p->toA->calls + $this->p->toB->calls, 'ушла только правка');
+    }
+
+    /** Ревью этапа 3, п. 12: конверт без содержимого, скачивание — отдельной очередью после коммита приёма */
+    public function testEnvelopeAppliedWithoutFileDownloadRunsAfterCommit(): void
+    {
+        $f = $this->p->a->files->upload('отчёт.xlsx', 'XLSX отчёт');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$f], 'TITLE' => 'с отчётом']);
+        $this->p->workerA->runOnce(); // A → B: конверты файла и задачи, приём на B в транзакции
+
+        $guid = (string) $this->p->a->guidOf($f, FileHandler::TYPE);
+        self::assertSame(0, $this->p->toA->downloads, 'в транзакции приёма не качали');
+        self::assertSame('с отчётом', $this->p->b->tasks->rows[$this->taskB]['TITLE'], 'задача применена без файла');
+        self::assertSame([], $this->p->b->tasks->rows[$this->taskB]['FILES']);
+        $inbox = $this->p->b->node->db->fetchOne("SELECT STATUS, RESULT FROM b_tasksync_inbox WHERE ENTITY_TYPE = 'file'");
+        self::assertSame('applied', $inbox['STATUS'] ?? null);
+        self::assertStringContainsString('download_queued', (string) ($inbox['RESULT'] ?? ''));
+        self::assertSame('pending', $this->jobB($guid)['status']);
+        self::assertNull($this->p->b->node->registry->findByGuid($guid), 'GUID свяжется, когда файл будет на Диске');
+
+        $inTransaction = null;
+        $db = $this->p->b->node->db;
+        self::assertInstanceOf(\Dsefremov\Tasksync\Db\PdoDb::class, $db);
+        $this->p->toA->onDownload = static function () use ($db, &$inTransaction): void {
+            $inTransaction = $db->pdo()->inTransaction();
+        };
+        $this->p->workerB->runOnce(); // воркер B: очередь скачивания
+        self::assertFalse($inTransaction, 'скачивание — вне транзакции БД');
+        self::assertSame(['отчёт.xlsx=XLSX отчёт'], $this->attachedOnB(), 'после скачивания — вложение задачи');
+        self::assertNull($this->p->b->node->fileJobs->find($guid), 'задание закрыто');
+        $calls = $this->p->toA->calls + $this->p->toB->calls;
+        $this->p->sync();
+        self::assertSame($calls, $this->p->toA->calls + $this->p->toB->calls, 'вложение после скачивания не вызвало эха');
+    }
+
+    /** Пир недоступен (сеть, 5xx): попытки не расходуются, через 7 дней — dead + сверка (ADR-019) */
+    public function testPeerUnavailableWaitsWithoutConsumingAttemptsThenDeadAfterSevenDays(): void
+    {
+        $f = $this->p->a->files->upload('макет.fig', 'FIG');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$f]]);
+        $this->p->toA->downloadStatus = 503;
+        $this->p->sync();
+        $guid = (string) $this->p->a->guidOf($f, FileHandler::TYPE);
+        for ($i = 0; $i < 30; ++$i) {
+            $this->p->advance(3601);
+            $this->p->workerB->runOnce();
+        }
+        $job = $this->jobB($guid);
+        self::assertSame('pending', $job['status']);
+        self::assertSame(0, $job['attempts'], 'попытки не расходуются');
+        self::assertStringContainsString('пир недоступен', (string) $job['error']);
+
+        $this->p->advance(7 * 86400);
+        $this->p->workerB->runOnce();
+        self::assertSame('dead', $this->jobB($guid)['status']);
+        self::assertCount(1, $this->p->b->node->signalLog->recent(10, 'file_download_dead'));
+        self::assertContains($guid, array_column($this->p->b->node->dirty->all(), 'guid'), 'GUID в списке сверки');
+        self::assertSame([], $this->p->b->tasks->rows[$this->taskB]['FILES']);
+    }
+
+    /** Отказ пира (4xx) или битое содержимое: повтор с растущей паузой, после maxAttempts — dead (ADR-012) */
+    public function testDownloadErrorsConsumeAttemptsThenDead(): void
+    {
+        $f = $this->p->a->files->upload('скан.pdf', 'PDF скан');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$f]]);
+        $this->p->toA->corruptDownloads = true;
+        $this->p->sync();
+        $guid = (string) $this->p->a->guidOf($f, FileHandler::TYPE);
+        self::assertSame(1, $this->jobB($guid)['attempts']);
+        $next = $this->jobB($guid)['next_at'];
+        $this->p->workerB->runOnce();
+        self::assertSame(1, $this->jobB($guid)['attempts'], 'до паузы не повторяет');
+        self::assertGreaterThan(25, $next - $this->p->b->node->now(), 'пауза 30 с · 2^(n−1) (sync уже сдвинул часы на секунду-другую)');
+        self::assertLessThanOrEqual(30, $next - $this->p->b->node->now());
+        $this->p->toA->corruptDownloads = false;
+        $this->p->toA->downloadStatus = 404;
+        for ($i = 0; $i < 20; ++$i) {
+            $this->p->advance(3601);
+            $this->p->workerB->runOnce();
+        }
+        $job = $this->jobB($guid);
+        self::assertSame('dead', $job['status']);
+        self::assertSame(15, $job['attempts']);
+        self::assertStringContainsString('HTTP 404', (string) $job['error']);
+        self::assertCount(1, $this->p->b->node->signalLog->recent(10, 'file_download_dead'));
+        self::assertSame([], $this->p->b->files->rows, 'на Диск ничего не попало');
     }
 
     public function testFileLinkRequiresSignatureAndExpires(): void

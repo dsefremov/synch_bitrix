@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS b_tasksync_file_job;
 DROP TABLE IF EXISTS b_tasksync_set_state;
 DROP TABLE IF EXISTS b_tasksync_owner;
 DROP TABLE IF EXISTS b_tasksync_dirty;

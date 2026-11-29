@@ -171,3 +171,22 @@ CREATE TABLE IF NOT EXISTS b_tasksync_owner (
     PRIMARY KEY (ENTITY_TYPE, LOCAL_ID),
     KEY ix_tasksync_owner (ENTITY_TYPE, OWNER_ID)
 );
+
+-- Очередь скачивания содержимого файлов (ADR-022): конверт файла применяется без содержимого, скачивание —
+-- после коммита воркером получателя (поток во временный файл, sha256, затем вложение). Один GUID — одна строка;
+-- LOCAL_ID задан — новая версия содержимого уже известного файла. pending → (готово: строка удаляется) | dead.
+CREATE TABLE IF NOT EXISTS b_tasksync_file_job (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    GUID BINARY(16) NOT NULL,
+    LOCAL_ID INT UNSIGNED NULL,
+    FIELDS TEXT NOT NULL,
+    STATUS VARCHAR(16) NOT NULL,
+    ATTEMPTS INT UNSIGNED NOT NULL DEFAULT 0,
+    NEXT_AT INT UNSIGNED NOT NULL DEFAULT 0,
+    LAST_ERROR TEXT NULL,
+    CREATED_AT INT UNSIGNED NOT NULL,
+    UPDATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (ID),
+    UNIQUE KEY ux_tasksync_file_job_guid (GUID),
+    KEY ix_tasksync_file_job_due (STATUS, NEXT_AT)
+);

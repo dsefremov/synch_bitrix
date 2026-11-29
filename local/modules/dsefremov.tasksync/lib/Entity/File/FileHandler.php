@@ -5,18 +5,20 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Entity\File;
 
 use Dsefremov\Tasksync\Entity\ContentAddressedHandler;
+use Dsefremov\Tasksync\Entity\DeferredContentHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
 
 /**
- * Файлы (#25, ARCH 3.7). В конверте только метаданные: имя, размер, MIME, sha256. Получатель сам скачивает
- * содержимое у отправителя по короткоживущей подписанной ссылке, проверяет размер и sha256 и кладёт файл
- * на Диск. Такой же файл (sha256 + размер) на стенде уже есть — он и получает GUID, ничего не качаем.
+ * Файлы (#25, ARCH 3.7). В конверте только метаданные: имя, размер, MIME, sha256. Такой же файл (sha256 +
+ * размер) на стенде уже есть — он и получает GUID, ничего не качаем. Иначе конверт применяется без
+ * содержимого: задание в очередь скачивания (ADR-022); воркер после коммита качает поток во временный файл
+ * по короткоживущей подписанной ссылке, проверяет размер и sha256 и кладёт файл на Диск.
  * Больше лимита (100 МБ, настраивается) — failed с понятной причиной; задача и сообщение приходят без него.
  * Удаление файла не синхронизируется: открепление — изменение вложений задачи (ARCH 3.7).
  */
-final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAddressedHandler
+final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAddressedHandler, DeferredContentHandler
 {
     public const TYPE = 'file';
     public const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
@@ -96,43 +98,82 @@ final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAdd
 
     public function applyNew(string $guid, array $fields): int
     {
-        $tmp = $this->download($guid, $fields);
-        try {
-            return $this->files->store(
-                \is_string($fields['NAME'] ?? null) && $fields['NAME'] !== '' ? $fields['NAME'] : 'file',
-                \is_string($fields['MIME'] ?? null) ? $fields['MIME'] : 'application/octet-stream',
-                $tmp,
-            );
-        } finally {
-            @unlink($tmp);
-        }
+        throw new \LogicException('новый файл создаётся из очереди скачивания (attach), не в транзакции приёма');
     }
 
     public function apply(?int $localId, array $fields): int
     {
-        throw new \LogicException('файл применяется через applyNew/applyExisting (нужен GUID для скачивания)');
+        throw new \LogicException('файл применяется через applyExisting/attach (нужен GUID для скачивания)');
     }
 
+    /** Без содержимого: только переименование; новая версия содержимого — задание в очередь (contentDiffers) */
     public function applyExisting(string $guid, int $localId, array $fields): int
     {
         $current = $this->files->get($localId);
-        if ($current === null) {
-            return $this->applyNew($guid, $fields + ['NAME' => 'file']);
-        }
-        if (\is_string($fields['NAME'] ?? null) && $fields['NAME'] !== '' && $fields['NAME'] !== $current['NAME']) {
+        if ($current !== null && \is_string($fields['NAME'] ?? null) && $fields['NAME'] !== '' && $fields['NAME'] !== $current['NAME']) {
             $this->files->rename($localId, $fields['NAME']);
-        }
-        if (\is_string($fields['SHA256'] ?? null) && $fields['SHA256'] !== $this->sha($current['PATH'])) {
-            // новая версия содержимого (правка документа на Диске): тот же файл, качаем заново
-            $tmp = $this->download($guid, $fields + ['SIZE' => $current['SIZE']]);
-            try {
-                $this->files->replaceContent($localId, $tmp);
-            } finally {
-                @unlink($tmp);
-            }
         }
 
         return $localId;
+    }
+
+    public function admit(string $guid, array $fields): void
+    {
+        $size = \is_int($fields['SIZE'] ?? null) ? $fields['SIZE'] : 0;
+        if ($size > $this->maxBytes) {
+            throw new PermanentApplyException(self::SIGNAL_TOO_LARGE, sprintf(
+                'файл «%s» (%s): %d байт больше лимита %d — не перенесён, задача и сообщения синхронизируются без него',
+                \is_string($fields['NAME'] ?? null) ? $fields['NAME'] : $guid,
+                $guid,
+                $size,
+                $this->maxBytes,
+            ));
+        }
+    }
+
+    public function contentDiffers(int $localId, array $fields): bool
+    {
+        $current = $this->files->get($localId);
+
+        return $current === null || !is_file($current['PATH'])
+            || (\is_string($fields['SHA256'] ?? null) && $fields['SHA256'] !== $this->sha($current['PATH']));
+    }
+
+    public function fetchVerified(string $guid, array $fields): string
+    {
+        $this->admit($guid, $fields);
+        $size = \is_int($fields['SIZE'] ?? null) ? $fields['SIZE'] : 0;
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'tasksync-');
+        try {
+            $this->fetcher->fetch($guid, $tmp, $this->maxBytes);
+            clearstatcache(true, $tmp);
+            $sha = hash_file('sha256', $tmp); // потоком, не в память
+            if (filesize($tmp) !== $size || $sha !== ($fields['SHA256'] ?? null)) {
+                throw new \RuntimeException(sprintf('файл %s: размер или sha256 не совпали — повторим', $guid));
+            }
+        } catch (\Throwable $e) {
+            @unlink($tmp);
+
+            throw $e;
+        }
+
+        return $tmp;
+    }
+
+    public function attach(?int $localId, array $fields, string $verifiedPath): int
+    {
+        if ($localId !== null && $this->files->get($localId) !== null) {
+            $this->files->replaceContent($localId, $verifiedPath); // новая версия: тот же файл
+            $this->applyExisting('', $localId, $fields);
+
+            return $localId;
+        }
+
+        return $this->files->store(
+            \is_string($fields['NAME'] ?? null) && $fields['NAME'] !== '' ? $fields['NAME'] : 'file',
+            \is_string($fields['MIME'] ?? null) ? $fields['MIME'] : 'application/octet-stream',
+            $verifiedPath,
+        );
     }
 
     public function setFields(): array
@@ -166,41 +207,6 @@ final class FileHandler implements MatchingHandler, GuidAwareHandler, ContentAdd
     public function maxBytes(): int
     {
         return $this->maxBytes;
-    }
-
-    /**
-     * @param array<string, mixed> $fields
-     *
-     * @return string временный файл с проверенным содержимым
-     */
-    private function download(string $guid, array $fields): string
-    {
-        $size = \is_int($fields['SIZE'] ?? null) ? $fields['SIZE'] : 0;
-        $name = \is_string($fields['NAME'] ?? null) ? $fields['NAME'] : $guid;
-        if ($size > $this->maxBytes) {
-            throw new PermanentApplyException(self::SIGNAL_TOO_LARGE, sprintf(
-                'файл «%s» (%s): %d байт больше лимита %d — не перенесён, задача и сообщения синхронизируются без него',
-                $name,
-                $guid,
-                $size,
-                $this->maxBytes,
-            ));
-        }
-        $tmp = (string) tempnam(sys_get_temp_dir(), 'tasksync-');
-        try {
-            $this->fetcher->fetch($guid, $tmp, $this->maxBytes);
-            clearstatcache(true, $tmp);
-            $sha = hash_file('sha256', $tmp);
-            if (filesize($tmp) !== $size || $sha !== ($fields['SHA256'] ?? null)) {
-                throw new \RuntimeException(sprintf('файл %s: размер или sha256 не совпали — повторим', $guid));
-            }
-        } catch (\Throwable $e) {
-            @unlink($tmp);
-
-            throw $e;
-        }
-
-        return $tmp;
     }
 
     private function sha(string $path): string

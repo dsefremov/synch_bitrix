@@ -9,6 +9,7 @@ use Dsefremov\Tasksync\Clock\Hlc;
 use Dsefremov\Tasksync\Conflict\FieldVersion;
 use Dsefremov\Tasksync\Conflict\Resolution;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
+use Dsefremov\Tasksync\Entity\DeferredContentHandler;
 use Dsefremov\Tasksync\Entity\DependencyUnavailableException;
 use Dsefremov\Tasksync\Entity\EntityHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
@@ -519,6 +520,22 @@ final class Receiver
         }
         $action = 'none';
         $localId = $record?->localId;
+        if ($handler instanceof DeferredContentHandler && ($localId === null || $local === null || \array_key_exists('SHA256', $toApply))) {
+            $handler->admit($e->guid, $incoming); // лимит — до любых изменений (failed, сигнал)
+        }
+        if (($localId === null || $local === null) && $handler instanceof DeferredContentHandler) {
+            // содержимое — не в транзакции приёма: задание в очередь, воркер скачает после коммита (ADR-022);
+            // GUID свяжется с файлом, когда он будет на Диске (поздние ссылки вложений — resolveLateRefs)
+            $this->node->fileJobs->enqueue($e->guid, null, $incoming, $this->node->now());
+            foreach ($incoming as $name => $value) {
+                if (!\in_array($name, $setFields, true)) {
+                    $this->node->state->saveField($e->guid, $name, FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name)));
+                }
+            }
+            $this->rememberPeerVersion($e->guid, $e, null);
+
+            return ['status' => SqlInbox::APPLIED, 'action' => 'download_queued', 'conflicts' => $conflicts];
+        }
         if ($localId === null || $local === null) {
             // новая сущность; обработчику, которому нужен свой GUID (метка в PARAMS сообщения), — с GUID
             $localId = $handler instanceof GuidAwareHandler ? $handler->applyNew($e->guid, $incoming) : $handler->apply(null, $incoming);
@@ -537,6 +554,10 @@ final class Receiver
         } elseif ($toApply !== []) {
             $handler instanceof GuidAwareHandler ? $handler->applyExisting($e->guid, $localId, $toApply) : $handler->apply($localId, $toApply);
             $action = 'updated';
+            if ($handler instanceof DeferredContentHandler && \array_key_exists('SHA256', $toApply) && $handler->contentDiffers($localId, $incoming)) {
+                $this->node->fileJobs->enqueue($e->guid, $localId, $incoming, $this->node->now()); // новая версия (ADR-022)
+                $action = 'download_queued';
+            }
         }
         foreach ($newVersions as $name => $version) {
             $this->node->state->saveField($e->guid, $name, $version);
@@ -555,7 +576,7 @@ final class Receiver
      * Поздняя ссылка: сущность (файл) доехала после той, что на неё ссылается во множестве (вложения задачи),
      * — дописать её туда. Порядок обычно обратный (файл раньше задачи), это — повтор после сбоя скачивания.
      */
-    private function resolveLateRefs(string $guid): void
+    public function resolveLateRefs(string $guid): void
     {
         foreach ($this->node->sets->holders($guid) as $h) {
             $owner = $this->node->registry->findByGuid($h['guid']);

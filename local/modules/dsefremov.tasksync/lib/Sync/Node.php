@@ -12,6 +12,7 @@ use Dsefremov\Tasksync\Db\Db;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Queue\SqlDirtyList;
+use Dsefremov\Tasksync\Queue\SqlFileJobs;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Queue\SqlOutbox;
 use Dsefremov\Tasksync\Registry\GuidRegistry;
@@ -36,6 +37,7 @@ final class Node
     public readonly HlcClock $clock;
     public readonly SqlSignalLog $signalLog;
     public readonly SqlDirtyList $dirty;
+    public readonly SqlFileJobs $fileJobs;
     public readonly SqlOwnerStore $owners;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
@@ -68,6 +70,7 @@ final class Node
         $this->resolver = new FieldResolver($primaryNode);
         $this->signalLog = new SqlSignalLog($db);
         $this->dirty = new SqlDirtyList($db);
+        $this->fileJobs = new SqlFileJobs($db);
         $this->clock = new HlcClock($nodeId, $time, onSkew: function (int $aheadMs): void {
             $this->signal(SqlSignalLog::CLOCK_SKEW, sprintf('часы пира %s на %d мс (нужен NTP)', $aheadMs > 0 ? 'впереди' : 'отстают', abs($aheadMs)));
         });

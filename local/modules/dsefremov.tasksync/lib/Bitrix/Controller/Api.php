@@ -83,12 +83,14 @@ final class Api extends Controller
             }
 
             if (isset($result['file'])) {
-                $response = new HttpResponse();
-                $response->addHeader('Content-Type', 'application/octet-stream');
-                $response->addHeader('Content-Length', (string) filesize($result['file']));
-                $response->setContent((string) file_get_contents($result['file']));
+                // поток, а не содержимое в памяти (ADR-022); пик памяти — в курсор для диагностики
+                $node = $services->node;
 
-                return $response;
+                return new FileStreamResponse($result['file'], static function (int $bytes, int $peak) use ($node): void {
+                    $node->cursors->set('file_stream_last_bytes', $bytes);
+                    $node->cursors->set('file_stream_peak_memory', $peak);
+                    AddMessage2Log(sprintf('[tasksync] файл отдан потоком: %d байт, пик памяти %.1f МБ', $bytes, $peak / 1048576), 'dsefremov.tasksync');
+                });
             }
 
             return self::json($result['status'], $result['body']);

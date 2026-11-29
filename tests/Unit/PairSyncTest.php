@@ -107,7 +107,7 @@ final class PairSyncTest extends TestCase
         $id = $this->p->a->notes->add('Пока сеть лежит');
         $r = $this->p->workerA->runOnce();
         self::assertSame(1, $r['retry']);
-        self::assertSame([], $this->p->workerA->runOnce() === ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false] ? [] : ['не ждёт паузу']);
+        self::assertSame([], $this->p->workerA->runOnce() === ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false, 'files' => 0] ? [] : ['не ждёт паузу']);
         $this->p->advance(30);
         self::assertSame(1, $this->p->workerA->runOnce()['retry'], 'вторая попытка через 30 с');
         // правка во время простоя: запись уже заморожена — идёт отдельной записью

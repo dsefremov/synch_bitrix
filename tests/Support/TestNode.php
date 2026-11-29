@@ -16,6 +16,7 @@ use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
 use Dsefremov\Tasksync\Entity\Stub\NoteStore;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Entity\User\UserHandler;
+use Dsefremov\Tasksync\Queue\SqlFileJobs;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
@@ -77,7 +78,7 @@ final class TestNode
             fn(): int => intdiv($this->time->ms, 1000),
         ), $fileLimit));
         $this->chat = new FakeChat($this->tasks, $this->files);
-        $handlers->register(new ChatMessageHandler($this->chat, $this->tasks, $refs, $this->node->owners));
+        $handlers->register(new ChatMessageHandler($this->chat, $this->tasks, $refs, $this->node->owners, fn(string $guid): bool => ($this->node->fileJobs->find($guid)['status'] ?? null) === SqlFileJobs::PENDING));
         // как im:OnAfterMessagesAdd/Update/Delete: только чат задачи, системные — мимо
         $this->chat->listen(function (string $op, int $id, array $m): void {
             /** @var array{AUTHOR_ID: int, SYSTEM: bool} $m */

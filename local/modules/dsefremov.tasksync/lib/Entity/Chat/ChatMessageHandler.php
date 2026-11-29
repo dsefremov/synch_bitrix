@@ -18,6 +18,9 @@ use Dsefremov\Tasksync\State\SqlOwnerStore;
  * Системные (SYSTEM=Y, без автора) и удалённые не передаются: удалённое уходит удалением. Автор, не
  * участник задачи на этом стенде, сначала становится наблюдателем (без SKIP_USER_CHECK) — изменение
  * задачи уходит пиру. Правка — текст по LWW; автор и дата не меняются.
+ * Вложение комментария, которое ещё качается (очередь файлов, ADR-022), — временная ошибка: сообщение
+ * придёт повтором доставки уже с файлом (в im файл к готовому сообщению не добавить). Не перенесённый
+ * файл (больше лимита, dead) — сообщение без него.
  */
 final class ChatMessageHandler implements GuidAwareHandler
 {
@@ -28,6 +31,8 @@ final class ChatMessageHandler implements GuidAwareHandler
         private readonly TaskGateway $tasks,
         private readonly RefResolver $refs,
         private readonly SqlOwnerStore $owners,
+        /** @var (\Closure(string): bool)|null файл с этим GUID стоит в очереди скачивания (ещё доедет) */
+        private readonly ?\Closure $fileArriving = null,
     ) {}
 
     public function type(): string
@@ -90,6 +95,11 @@ final class ChatMessageHandler implements GuidAwareHandler
         $authorId = \is_string($fields['AUTHOR'] ?? null) ? $this->refs->localIdOf($fields['AUTHOR']) : null;
         if ($authorId === null) {
             throw new \RuntimeException('сообщение: автор не найден');
+        }
+        foreach (\is_array($fields['FILES'] ?? null) ? $fields['FILES'] : [] as $g) {
+            if (\is_string($g) && $this->refs->localIdOf($g) === null && $this->fileArriving !== null && ($this->fileArriving)($g)) {
+                throw new \RuntimeException(sprintf('сообщение %s: вложение %s ещё качается — повтор доставки', $guid, $g));
+            }
         }
         $this->ensureParticipant($taskId, $authorId);
         $id = $this->chat->add(

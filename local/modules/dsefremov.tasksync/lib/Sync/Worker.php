@@ -36,8 +36,26 @@ final class Worker
         private readonly int $batchSize = 50,
     ) {}
 
-    /** @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool} */
+    /**
+     * Прогон: отправка пачки, затем очередь скачивания файлов (ADR-022) — уже после коммита приёма.
+     *
+     * @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool, files: int}
+     */
     public function runOnce(): array
+    {
+        $stats = $this->send() + ['files' => 0];
+        if (!$stats['paused'] && !$stats['blocked']) {
+            $downloads = new FileDownloads($this->node, $this->backoff);
+            $files = $downloads->run();
+            $stats['files'] = $files['done'] + $files['retry'] + $files['dead'];
+            array_push($this->log, ...$downloads->log);
+        }
+
+        return $stats;
+    }
+
+    /** @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool} */
+    private function send(): array
     {
         $now = $this->node->now();
         $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false];

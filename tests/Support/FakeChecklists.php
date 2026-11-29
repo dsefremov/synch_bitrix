@@ -86,9 +86,11 @@ final class FakeChecklists implements ChecklistGateway
     /** Перенос пункта в другой чек-лист при сохранении карточки: события пункта нет, только активность задачи */
     public function move(int $itemId, int $newParentId): void
     {
-        $this->rows[$itemId]['PARENT_ID'] = $newParentId;
+        $row = $this->rows[$itemId];
+        $row['PARENT_ID'] = $newParentId;
+        $this->rows[$itemId] = $row;
         foreach ($this->activityListeners as $l) {
-            $l($this->rows[$itemId]['TASK_ID']);
+            $l($row['TASK_ID']);
         }
     }
 

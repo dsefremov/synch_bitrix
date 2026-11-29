@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Transport;
 
+use Dsefremov\Tasksync\Entity\File\FetchUnavailableException;
 use Dsefremov\Tasksync\Entity\File\FileFetcher;
 
 /**
@@ -27,6 +28,9 @@ final class PeerFileFetcher implements FileFetcher
     public function fetch(string $guid, string $destPath, int $maxBytes): void
     {
         $r = ($this->client)()->download('file', ['guid' => $guid, 'exp' => (string) (($this->now)() + self::TTL)], $destPath, $maxBytes);
+        if ($r->status === 0 || $r->status === 429 || $r->status >= 500) {
+            throw new FetchUnavailableException(sprintf('файл %s: пир недоступен (HTTP %d %s)', $guid, $r->status, $r->error ?? ''));
+        }
         if ($r->status !== 200) {
             throw new \RuntimeException(sprintf('файл %s не скачан: HTTP %d %s', $guid, $r->status, $r->error ?? ''));
         }

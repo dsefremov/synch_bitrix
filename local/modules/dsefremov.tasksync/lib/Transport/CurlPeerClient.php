@@ -64,7 +64,9 @@ final class CurlPeerClient implements PeerClient
             return new PeerResponse(0, '', 'не открыть ' . $destPath);
         }
         $ch = curl_init($this->config->peerUrl . $path);
+        $tooLarge = false;
         $options = [
+            // поток прямо в файл: содержимое не держится в памяти (ADR-022)
             CURLOPT_FILE => $fh,
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_TIMEOUT => max(300, $this->config->timeoutSeconds),
@@ -74,7 +76,11 @@ final class CurlPeerClient implements PeerClient
             CURLOPT_SSL_VERIFYHOST => $this->config->verifyPeerTls ? 2 : 0,
             CURLOPT_NOPROGRESS => false,
             // обрыв, если пир отдаёт больше лимита (Content-Length может не быть)
-            CURLOPT_XFERINFOFUNCTION => static fn($c, int $dlTotal, int $dl): int => $dl > $maxBytes || $dlTotal > $maxBytes ? 1 : 0,
+            CURLOPT_XFERINFOFUNCTION => static function ($c, int $dlTotal, int $dl) use ($maxBytes, &$tooLarge): int {
+                $tooLarge = $dl > $maxBytes || $dlTotal > $maxBytes;
+
+                return $tooLarge ? 1 : 0;
+            },
         ];
         if ($this->config->peerCaFile !== null && $this->config->peerCaFile !== '') {
             $options[CURLOPT_CAINFO] = $this->config->peerCaFile;
@@ -84,6 +90,10 @@ final class CurlPeerClient implements PeerClient
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $error = curl_error($ch);
         fclose($fh);
+
+        if ($tooLarge) {
+            return new PeerResponse(413, '', 'больше лимита ' . $maxBytes . ' байт');
+        }
 
         return $ok === false ? new PeerResponse(0, '', $error !== '' ? $error : 'curl error') : new PeerResponse($status, '');
     }

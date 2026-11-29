@@ -64,7 +64,7 @@ final class Pair
         for ($i = 0; $i < $rounds; ++$i) {
             $a = $this->workerA->runOnce();
             $b = $this->workerB->runOnce();
-            if ($a['sent'] + $a['retry'] + $a['failed'] + $b['sent'] + $b['retry'] + $b['failed'] === 0) {
+            if ($a['sent'] + $a['retry'] + $a['failed'] + $a['files'] + $b['sent'] + $b['retry'] + $b['failed'] + $b['files'] === 0) {
                 return;
             }
             $this->advance(1);
