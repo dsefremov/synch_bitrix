@@ -136,7 +136,11 @@ stands/                             два стенда env-docker для раз
   `php -f <DOCUMENT_ROOT>/local/modules/dsefremov.tasksync/cli/resync.php -- plan` (dry-run: что разошлось, по типам;
   ничего не меняет), затем `apply` (не позже часа после plan, иначе `--force`). `status` — эпоха, флаг, водяные знаки;
   `epoch --reset` — ручной сброс эпохи (стенд восстановлен, а сам этого не увидел).
-- Метка эпохи вне БД — `upload/dsefremov.tasksync/epoch.json` (опция `epoch_marker_path`; лучше путь вне бэкапа).
+- Метка эпохи — файл вне БД, по умолчанию `upload/dsefremov.tasksync/epoch.json`. **Путь должен быть вне бэкапа БД
+  и вне бэкапа файлов сайта** (опция `epoch_marker_path`, есть на странице опций модуля), например
+  `/var/lib/tasksync/epoch.json` с правами записи для пользователя PHP. Иначе восстановление «БД + файлы» вернёт и метку,
+  и стенд сам откат не увидит (останется обнаружение пиром по счётчикам). Пока путь под DOCUMENT_ROOT,
+  `cli/resync.php status` и страница опций показывают предупреждение.
 
 Проверка на стендах: `stands/e2e-catchup.sh`.
 
