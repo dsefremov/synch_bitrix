@@ -32,8 +32,8 @@ show_files() { t "$1" state | q "[(f['NAME'], f['SIZE'], f['SHA256'], f['STORAGE
 
 step "0. Чистое состояние; фоновый воркер cron снят на время сценария"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
-    while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php' >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null; t $B file_limit "{\"mb\":100}" >/dev/null; mem_limit 1024M' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done

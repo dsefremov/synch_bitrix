@@ -12,8 +12,8 @@ step() { echo; echo "=== $(date +%H:%M:%S) $*"; }
 
 step "0. cron снят; тестовые данные портала убраны"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
-    while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php' >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null' EXIT
 for s in $A $B; do ./tasks.sh $s reset >/dev/null; echo "$s: reset"; done
