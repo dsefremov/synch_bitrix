@@ -10,6 +10,8 @@ use Dsefremov\Tasksync\Conflict\FieldResolver;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
 use Dsefremov\Tasksync\Db\Db;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
+use Dsefremov\Tasksync\Queue\SqlDirtyList;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Queue\SqlOutbox;
 use Dsefremov\Tasksync\Registry\GuidRegistry;
@@ -28,8 +30,12 @@ final class Node
     public readonly SqlConflictLog $conflicts;
     public readonly FieldResolver $resolver;
     public readonly HlcClock $clock;
-    /** @var list<string> сигналы для админки (расхождение часов и т.п.), этап 2 — только журнал */
+    public readonly SqlSignalLog $signalLog;
+    public readonly SqlDirtyList $dirty;
+    /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
+    /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
+    public $signalSink = null;
 
     public function __construct(
         public readonly Db $db,
@@ -46,8 +52,10 @@ final class Node
         $this->inbox = new SqlInbox($db);
         $this->conflicts = new SqlConflictLog($db);
         $this->resolver = new FieldResolver($primaryNode);
+        $this->signalLog = new SqlSignalLog($db);
+        $this->dirty = new SqlDirtyList($db);
         $this->clock = new HlcClock($nodeId, $time, onSkew: function (int $aheadMs): void {
-            $this->signal(sprintf('clock_skew %+d ms', $aheadMs));
+            $this->signal(SqlSignalLog::CLOCK_SKEW, sprintf('часы пира впереди на %+d мс (нужен NTP)', $aheadMs));
         });
     }
 
@@ -56,9 +64,14 @@ final class Node
         return intdiv($this->time->nowMs(), 1000);
     }
 
-    public function signal(string $message): void
+    /** Сигнал администратору: таблица b_tasksync_signal + журнал портала (ARCH.md 3.11) */
+    public function signal(string $code, string $message): void
     {
-        $this->signals[] = $message;
+        $this->signalLog->write($code, $message, $this->now());
+        if ($this->signalSink !== null) {
+            ($this->signalSink)($code, $message);
+        }
+        $this->signals[] = $code . ': ' . $message;
         if (\count($this->signals) > 100) {
             array_shift($this->signals);
         }

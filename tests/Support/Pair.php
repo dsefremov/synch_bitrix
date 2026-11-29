@@ -25,17 +25,20 @@ final class Pair
     public readonly Worker $workerA;
     public readonly Worker $workerB;
 
-    public function __construct()
+    public function __construct(string $primaryOnB = 'b24a', ?Backoff $backoffA = null)
     {
         $this->timeA = new FakeTime();
         $this->timeB = new FakeTime();
         $this->a = new TestNode('b24a', 'b24b', $this->timeA);
-        $this->b = new TestNode('b24b', 'b24a', $this->timeB);
+        $this->b = new TestNode('b24b', 'b24a', $this->timeB, $primaryOnB);
         $this->toB = new LoopbackClient($this->b, self::verifier($this->b, 'b24b', 'b24a'), 'k1', self::SECRET, '10.10.10.5');
         $this->toA = new LoopbackClient($this->a, self::verifier($this->a, 'b24a', 'b24b'), 'k1', self::SECRET, '10.10.11.5');
         $backoff = new Backoff(random: static fn(): float => 0.5); // без разброса: пауза ровно 30·2^(n−1)
-        $this->workerA = new Worker($this->a->node, $this->toB, $backoff);
+        $this->workerA = new Worker($this->a->node, $this->toB, $backoffA ?? $backoff);
         $this->workerB = new Worker($this->b->node, $this->toA, $backoff);
+        // рукопожатие hello (ADR-013) — как при старте воркеров на стендах
+        $this->workerA->helloIfDue(true);
+        $this->workerB->helloIfDue(true);
     }
 
     public static function verifier(TestNode $node, string $self, string $peer): RequestVerifier

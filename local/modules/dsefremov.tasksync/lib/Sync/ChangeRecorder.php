@@ -48,9 +48,12 @@ final class ChangeRecorder
             if ($snapshot === null) {
                 return self::IGNORED;
             }
+            if ($op === Envelope::OP_RESTORE) {
+                return $this->recordRestore($entityType, $localId, $snapshot, $now);
+            }
             $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
             if ($record->isDeleted()) {
-                // правка удалённой сущности не воскрешает её (удаление побеждает, ADR-003)
+                // правка удалённой сущности без restore не воскрешает её (удаление побеждает, ADR-003, ADR-011)
                 return self::IGNORED;
             }
             if ($this->node->state->get($record->guid)->lastSyncedHash === self::fingerprint($snapshot)) {
@@ -61,6 +64,34 @@ final class ChangeRecorder
 
             return self::RECORDED;
         });
+    }
+
+    /**
+     * Восстановление из корзины (ADR-011): своя метка HLC, надгробие снимается, все поля получают
+     * метку восстановления — состояние после restore утверждается заново, а не «устаревает».
+     *
+     * @param array<string, mixed> $snapshot
+     */
+    private function recordRestore(string $entityType, int $localId, array $snapshot, int $now): string
+    {
+        $record = $this->node->registry->findByLocal($entityType, $localId);
+        if ($record === null || !$record->isDeleted()) {
+            // не было надгробия — обычная правка
+            $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
+            self::stampChangedFields($this->node, $record->guid, $snapshot);
+            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $now);
+
+            return self::RECORDED;
+        }
+        $hlc = $this->node->clock->now();
+        $this->node->registry->restore($record->guid, $hlc);
+        $known = $this->node->state->fields($record->guid);
+        foreach ($snapshot as $field => $value) {
+            $this->node->state->saveField($record->guid, $field, new FieldVersion(FieldVersion::hash($value), $hlc, $known[$field]->hlc ?? null));
+        }
+        $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_RESTORE, $now);
+
+        return self::RECORDED;
     }
 
     /** @param array<string, mixed> $snapshot */

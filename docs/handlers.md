@@ -19,6 +19,7 @@ final class DealHandler implements EntityHandler
     public function upgrade(int $fromVersion, array $fields): array { return $fields; } // старая схема → текущая
     public function apply(?int $localId, array $fields): int { /* создать или обновить, вернуть ID */ }
     public function delete(int $localId): void { /* удалить (или в корзину) */ }
+    public function restore(int $localId): bool { return false; /* вернуть из корзины; false — ядро создаст заново */ }
     public function dependencies(array $fields): array { return [$fields['ASSIGNED']]; } // GUID, без которых нельзя применить
 }
 ```
@@ -52,6 +53,7 @@ $event->getParameter('registry')->register(new DealHandler(...));
 ```php
 ServiceFactory::get()->recorder->onLocalChange('crm_deal', $id);            // создание/изменение
 ServiceFactory::get()->recorder->onLocalChange('crm_deal', $id, 'delete');  // удаление
+ServiceFactory::get()->recorder->onLocalChange('crm_deal', $id, 'restore'); // восстановление из корзины (ADR-011)
 ```
 
 Повторное событие без реальной правки гасится по хешу состояния, а событие во время применения входящего изменения — флагом подавления.

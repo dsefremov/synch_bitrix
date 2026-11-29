@@ -51,9 +51,16 @@ final class ServiceFactory
         (new Event(Module::ID, self::EVENT_COLLECT_HANDLERS, ['registry' => $this->handlers]))->send();
 
         $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
+        $this->node->signalSink = static function (string $code, string $message): void {
+            AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
+        };
         $this->recorder = new ChangeRecorder($this->node);
         $this->stubNotes?->listen(function (string $op, int $id): void {
-            $this->recorder->onLocalChange(NoteHandler::TYPE, $id, $op === 'delete' ? 'delete' : 'upsert');
+            $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
+                'delete' => 'delete',
+                'restore' => 'restore',
+                default => 'upsert',
+            });
         });
     }
 

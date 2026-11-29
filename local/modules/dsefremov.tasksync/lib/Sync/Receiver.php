@@ -13,6 +13,8 @@ use Dsefremov\Tasksync\Entity\EntityHandler;
 use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
+use Dsefremov\Tasksync\Queue\SqlDirtyList;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Registry\GuidRecord;
 use Dsefremov\Tasksync\Registry\RegistryConflictException;
@@ -21,12 +23,15 @@ use Dsefremov\Tasksync\State\SyncState;
 /**
  * Приём пакета со второго стенда (#14, #15, #17, #18). Для каждого конверта:
  * дедупликация по event_id и op_key → проверка схемы и часов → зависимости → пополевой LWW,
- * «удаление побеждает» → применение под флагом подавления → запись в inbox → сдвиг applied_seq.
+ * «удаление побеждает» (для параллельных правок), restore по метке (ADR-011), gap (ADR-012) →
+ * применение под флагом подавления → запись в inbox → сдвиг applied_seq.
  */
 final class Receiver
 {
     /** Ошибка, которую стоит повторить (не пишется в inbox, отправитель повторит доставку) */
     public const RETRY = 'retry';
+    /** «поле» журнала конфликтов для отклонённого восстановления */
+    public const RESTORE_FIELD = '_restore';
 
     /** @var list<string> журнал приёма (неизвестные поля и т.п.) */
     public array $log = [];
@@ -94,6 +99,14 @@ final class Receiver
         $now = $this->node->now();
         try {
             $outcome = $this->node->db->transaction(function () use ($e, $now): array {
+                if ($e->op === Envelope::OP_GAP) {
+                    $outcome = $this->applyGap($e, $now);
+                    $this->node->inbox->record($e, SqlInbox::SKIPPED, array_diff_key($outcome, ['status' => 1]), [], $now);
+                    $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
+                    $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
+
+                    return $outcome;
+                }
                 $handler = $this->node->handlers->get($e->entityType);
                 if (!\in_array($e->entitySchemaVersion, $handler->supportedSchemaVersions(), true)) {
                     throw new EnvelopeException(sprintf('entity_schema_version %d не поддерживается для %s', $e->entitySchemaVersion, $e->entityType));
@@ -152,9 +165,73 @@ final class Receiver
             return ['status' => SqlInbox::PARKED, 'waiting_for' => $missing];
         }
 
-        return SyncContext::applying(fn(): array => $e->op === Envelope::OP_DELETE
-            ? $this->applyDelete($e, $handler)
-            : $this->applyUpsert($e, $handler));
+        return SyncContext::applying(fn(): array => match ($e->op) {
+            Envelope::OP_DELETE => $this->applyDelete($e, $handler),
+            Envelope::OP_RESTORE => $this->applyRestore($e, $handler),
+            default => $this->applyUpsert($e, $handler),
+        });
+    }
+
+    /**
+     * gap (ADR-012): событие с этим seq не будет доставлено (dead или отказ пачки у отправителя).
+     * Водяной знак идёт дальше, GUID — в список «грязных» (уровень 1, сверка дозагрузит), сигнал в журнал.
+     *
+     * @return array<string, mixed>
+     */
+    private function applyGap(Envelope $e, int $now): array
+    {
+        $original = $e->ref['event_id'] ?? '';
+        $seen = $this->node->inbox->find($original);
+        if ($seen !== null && \in_array($seen['status'], SqlInbox::FINAL, true)) {
+            return ['status' => SqlInbox::SKIPPED, 'action' => 'gap', 'reason' => 'событие уже получено'];
+        }
+        // запись, ждавшая зависимость (parked), больше не придёт — закрываем её
+        $this->node->inbox->closeParked($original, $now);
+        $this->node->dirty->add($e->guid, $e->entityType, SqlDirtyList::REASON_GAP, $now);
+        $this->node->signal(SqlSignalLog::GAP_RECEIVED, sprintf(
+            'seq %d от %s закрыт gap: событие %s (%s %s) не будет доставлено (%s); GUID в списке сверки',
+            $e->seq,
+            $e->originNode,
+            $original,
+            $e->entityType,
+            $e->guid,
+            $e->ref['reason'] ?? '-',
+        ));
+
+        return ['status' => SqlInbox::SKIPPED, 'action' => 'gap'];
+    }
+
+    /**
+     * restore (ADR-011): надгробие снимается, только если метка restore новее метки удаления; иначе
+     * побеждает более позднее удаление (в журнал). Затем состояние применяется как upsert.
+     *
+     * @return array<string, mixed>
+     */
+    private function applyRestore(Envelope $e, EntityHandler $handler): array
+    {
+        $record = $this->node->registry->findByGuid($e->guid);
+        if ($record !== null && $record->isDeleted()) {
+            $deletedAt = $record->hlcDeleted ?? new Hlc(0, 0, $this->node->nodeId);
+            if (!$this->node->registry->restore($record->guid, $e->hlc)) {
+                $this->node->conflicts->record($record->guid, $e->entityType, self::RESTORE_FIELD, SqlConflictLog::RULE_DELETE_WINS, $deletedAt, $e->hlc, $e->ref['deleted_hlc'] ?? null);
+
+                return ['status' => SqlInbox::CONFLICT, 'action' => 'restore_rejected', 'conflicts' => 1];
+            }
+            $inBin = $record->localId !== null && $handler->restore($record->localId);
+            $result = $this->applyUpsert($e, $handler);
+            $result['action'] = $inBin ? 'restored' : 'restored_recreated';
+            if ($result['status'] === SqlInbox::SKIPPED) {
+                $result['status'] = SqlInbox::APPLIED;
+            }
+
+            return $result;
+        }
+        // надгробия здесь нет (удаление ещё не доехало или не было): обычное применение; метка restore
+        // запоминается, чтобы опоздавшее более раннее удаление было отброшено
+        $result = $this->applyUpsert($e, $handler);
+        $this->node->registry->restore($e->guid, $e->hlc);
+
+        return $result;
     }
 
     /** @return array<string, mixed> */
@@ -171,11 +248,17 @@ final class Receiver
 
             return ['status' => SqlInbox::SKIPPED, 'reason' => 'уже удалено'];
         }
-        // удаление побеждает правку: локальные правки позже метки удаления — в журнал конфликтов
+        if ($record->hlcRestored !== null && $e->hlc->compare($record->hlcRestored) <= 0) {
+            // это удаление уже снято восстановлением с более поздней меткой (ADR-011)
+            return ['status' => SqlInbox::SKIPPED, 'reason' => 'удаление старше восстановления'];
+        }
+        // «удаление побеждает правку» — только для параллельных правок (ADR-011): локальная правка этого
+        // стенда, которую пир при удалении не видел (не доставлена или сделана позже метки удаления)
         $conflicts = 0;
+        $unsent = $this->node->outbox->hasUnsent($record->guid);
         $snapshot = $record->localId === null ? null : $handler->snapshot($record->localId);
         foreach ($this->node->state->fields($record->guid) as $field => $version) {
-            if ($version->hlc->compareTime($e->hlc) > 0) {
+            if ($version->hlc->node === $this->node->nodeId && ($unsent || $version->hlc->compareTime($e->hlc) > 0)) {
                 $this->node->conflicts->record($record->guid, $e->entityType, $field, SqlConflictLog::RULE_DELETE_WINS, $e->hlc, $version->hlc, $snapshot[$field] ?? null);
                 ++$conflicts;
             }
@@ -253,7 +336,11 @@ final class Receiver
         $localId = $record?->localId;
         if ($localId === null || $local === null) {
             $localId = $handler->apply(null, $incoming);
-            $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+            if ($record?->localId !== null) {
+                $this->node->registry->relink($e->guid, $localId); // прежняя локальная сущность стёрта физически
+            } else {
+                $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+            }
             $action = 'created';
             foreach ($incoming as $name => $value) {
                 $newVersions[$name] = FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name));

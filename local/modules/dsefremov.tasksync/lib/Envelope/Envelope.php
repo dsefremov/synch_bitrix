@@ -12,23 +12,29 @@ use Dsefremov\Tasksync\Guid\Uuid;
  * состояние сущности, а не цепочка правок. Удаление — op=delete с меткой удаления в `hlc`.
  *
  * Сверх списка ARCH добавлены `seq` (порядковый номер направления, 3.13.2) и `hlc` (метка операции,
- * нужна надгробию на получателе) — см. docs/decisions.md ADR-010.
+ * нужна надгробию на получателе) — ADR-010, схема остаётся `tasksync.envelope/1` (релизов ещё не было).
+ * Операции: upsert, delete, restore (восстановление после удаления, `ref.deleted_hlc` — какое надгробие
+ * снимается, ADR-011) и служебная gap (seq, которого получатель не дождётся, `ref.event_id`, ADR-012).
  */
 final readonly class Envelope
 {
     public const SCHEMA = 'tasksync.envelope/1';
     public const OP_UPSERT = 'upsert';
     public const OP_DELETE = 'delete';
+    public const OP_RESTORE = 'restore';
+    public const OP_GAP = 'gap';
+    public const OPS = [self::OP_UPSERT, self::OP_DELETE, self::OP_RESTORE, self::OP_GAP];
 
     private const KNOWN = [
         'schema', 'event_id', 'op_key', 'origin_node', 'seq', 'entity_type', 'entity_schema_version', 'guid',
-        'op', 'base_version', 'version', 'hlc', 'fields', 'depends_on', 'files',
+        'op', 'base_version', 'version', 'hlc', 'fields', 'depends_on', 'files', 'ref',
     ];
 
     /**
      * @param array<string, array{v: mixed, hlc: Hlc}> $fields
      * @param list<string>                             $dependsOn GUID
      * @param list<array<string, mixed>>               $files     метаданные файлов (этап файлов)
+     * @param array<string, string>                    $ref       restore: deleted_hlc; gap: event_id, reason
      */
     public function __construct(
         public string $eventId,
@@ -45,20 +51,28 @@ final readonly class Envelope
         public array $fields,
         public array $dependsOn = [],
         public array $files = [],
+        public array $ref = [],
     ) {}
 
     /**
      * op_key = sha256(entity_type|guid|op|base_version|payload_hash) (ARCH.md 3.5)
      *
+     * ref входит в payload только непустым — для upsert/delete ключ прежний.
+     *
      * @param array<string, array{v: mixed, hlc: Hlc}> $fields
+     * @param array<string, string>                    $ref
      */
-    public static function opKey(string $entityType, string $guid, string $op, int $baseVersion, array $fields): string
+    public static function opKey(string $entityType, string $guid, string $op, int $baseVersion, array $fields, array $ref = []): string
     {
         $payload = [];
         foreach ($fields as $name => $f) {
             $payload[$name] = ['v' => $f['v'], 'hlc' => (string) $f['hlc']];
         }
         ksort($payload);
+        if ($ref !== []) {
+            ksort($ref);
+            $payload = ['fields' => $payload, 'ref' => $ref];
+        }
         $payloadHash = hash('sha256', json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
 
         return hash('sha256', implode('|', [$entityType, $guid, $op, (string) $baseVersion, $payloadHash]));
@@ -88,7 +102,7 @@ final readonly class Envelope
             'fields' => (object) $fields,
             'depends_on' => $this->dependsOn,
             'files' => $this->files,
-        ];
+        ] + ($this->ref === [] ? [] : ['ref' => $this->ref]);
     }
 
     /**
@@ -130,8 +144,8 @@ final readonly class Envelope
             }
         }
         $op = self::str($data, 'op');
-        if ($op !== self::OP_UPSERT && $op !== self::OP_DELETE) {
-            throw new EnvelopeException('op: upsert или delete');
+        if (!\in_array($op, self::OPS, true)) {
+            throw new EnvelopeException('op: upsert, delete, restore или gap');
         }
         $hlc = self::hlc(self::str($data, 'hlc'), 'hlc');
         if (!\array_key_exists('fields', $data) || !\is_array($data['fields'])) {
@@ -147,8 +161,28 @@ final readonly class Envelope
             }
             $fields[$name] = ['v' => $f['v'], 'hlc' => self::hlc($f['hlc'], 'fields.' . $name . '.hlc')];
         }
-        if ($op === self::OP_UPSERT && $fields === []) {
-            throw new EnvelopeException('fields: пусто для upsert');
+        if (($op === self::OP_UPSERT || $op === self::OP_RESTORE) && $fields === []) {
+            throw new EnvelopeException('fields: пусто для ' . $op);
+        }
+        if ($op === self::OP_GAP && $fields !== []) {
+            throw new EnvelopeException('fields: у gap полей нет');
+        }
+        $ref = [];
+        $rawRef = $data['ref'] ?? [];
+        if (!\is_array($rawRef)) {
+            throw new EnvelopeException('ref: ожидается объект');
+        }
+        foreach ($rawRef as $k => $v) {
+            if (!\is_string($k) || !\is_string($v)) {
+                throw new EnvelopeException('ref: только строки');
+            }
+            $ref[$k] = $v;
+        }
+        if ($op === self::OP_RESTORE) {
+            self::hlc($ref['deleted_hlc'] ?? '', 'ref.deleted_hlc');
+        }
+        if ($op === self::OP_GAP && !Uuid::isValid($ref['event_id'] ?? '')) {
+            throw new EnvelopeException('ref.event_id: нужен UUID v4');
         }
         $dependsOn = [];
         foreach (self::list($data, 'depends_on') as $dep) {
@@ -183,8 +217,9 @@ final readonly class Envelope
             $fields,
             $dependsOn,
             $files,
+            $ref,
         );
-        if (!hash_equals(self::opKey($type, $guid, $op, $envelope->baseVersion, $fields), $opKey)) {
+        if (!hash_equals(self::opKey($type, $guid, $op, $envelope->baseVersion, $fields, $ref), $opKey)) {
             throw new EnvelopeException('op_key: не совпадает с содержимым');
         }
 

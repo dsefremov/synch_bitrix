@@ -90,9 +90,12 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 | `stands/pair.sh b24a b24b [key_id]` | общий ключ HMAC (вне репозитория, `$STANDS_DIR/pair/<id>.secret`, 0600) и `/bitrix/.settings_extra.php` обоих стендов: узел, пир, `https://<пир>.test`, ключи, IP php/cron пира в сети `b24sync`. Ротация: `SIGN_KEY=k1 pair.sh a b k2` → `pair.sh a b k2` → `PAIR_DROP=k1 pair.sh a b k2` |
 | `stands/cron.sh b24a b24b` | воркер раз в минуту из cron-контейнера (агенты из `cron_events.php` на main 26.150 не выполняются; запись живёт в контейнере) |
 | `stands/worker.sh <стенд> [--hello]` | один прогон воркера вручную |
-| `stands/stub.sh <стенд> add/update/delete/echo/state/caps/replay/reset` | заметки-заглушки `stub_note` и состояние реестра, очередей, курсоров, журнала конфликтов (JSON) |
-| `stands/e2e-stub.sh` | сквозной сценарий: доставка в обе стороны, эхо, сжатие, конфликт, недоступность пира, повторная доставка, удаление против правки, hello, ротация ключа |
+| `stands/stub.sh <стенд> add/update/delete/restore/echo/state/caps/replay/reset/dead/heartbeat_age` | заметки-заглушки `stub_note` и состояние реестра, очередей, курсоров, журнала конфликтов, списка «грязных» GUID и сигналов (JSON); `dead` и `heartbeat_age` — имитации только для стендов |
+| `stands/e2e-stub.sh` | сквозной сценарий: доставка в обе стороны, эхо, сжатие, конфликт, недоступность пира, повторная доставка, удаление против правки, hello, ротация ключа, restore (ADR-011), dead → gap (ADR-012), несовпадение `primary_node` (ADR-013), пульс (ADR-014) |
 | `stands/transport-check.sh <стенд>` | коды ответа пира на неподписанные, испорченные, старые, повторные и HTTP-запросы |
+
+`PRIMARY_OVERRIDE_FOR=<стенд> PRIMARY_OVERRIDE=<узел> pair.sh …` — записать одному стенду другой `primary_node` (проверка ADR-013).
+После изменения `install.sql` модуль на стендах переустанавливается: `module.sh <стенд> uninstall && module.sh <стенд> install`.
 
 Порядок после пересборки стендов: `module.sh <стенд> install` (оба) → `pair.sh b24a b24b` → `stub.sh <стенд> state`
 (включает заглушку) → `cron.sh b24a b24b` или `e2e-stub.sh`.

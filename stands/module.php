@@ -24,8 +24,8 @@ if ($action === 'install' && !ModuleManager::isModuleInstalled($id)) {
     echo "DoUninstall: ", var_export($ok, true), "\n";
 }
 $tables = array_filter(
-    ['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor'],
+    ['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty'],
     static fn (string $t): bool => Application::getConnection()->isTableExists('b_tasksync_' . $t),
 );
 echo "$id installed=", ModuleManager::isModuleInstalled($id) ? 'yes' : 'no',
-    " version=", ModuleManager::getVersion($id) ?: '-', " tables=", count($tables), "/9 (", implode(',', $tables), ")\n";
+    " version=", ModuleManager::getVersion($id) ?: '-', " tables=", count($tables), "/11 (", implode(',', $tables), ")\n";

@@ -1,7 +1,8 @@
 <?php
 
-// Воркер синхронизации (#15, ARCH.md 3.4). Запуск из cron раз в минуту:
-//   php -f /opt/www/local/modules/dsefremov.tasksync/cli/worker.php -- [--loop=55] [--hello]
+// Воркер синхронизации (#15, ARCH.md 3.4, ADR-014) — основной путь в проде: cron раз в минуту,
+//   * * * * * php -f /home/bitrix/www/local/modules/dsefremov.tasksync/cli/worker.php -- --loop=50
+// (на стендах: stands/cron.sh). Каждый прогон — пульс; агент модуля — запасной путь.
 // Один экземпляр на стенд: именованная блокировка БД (GET_LOCK). Код возврата 0 — норма, 2 — уже запущен.
 declare(strict_types=1);
 
@@ -45,9 +46,13 @@ try {
     $worker->helloIfDue(isset($opts['hello']));
     do {
         $stats = $worker->runOnce();
+        Dsefremov\Tasksync\Sync\Heartbeat::beatCron($s->node);
         $worker->helloIfDue();
-        $busy = $stats['sent'] + $stats['retry'] + $stats['failed'] + $stats['dead'] > 0;
-        printf("%s worker %s sent=%d retry=%d failed=%d dead=%d%s\n", date('H:i:s'), $s->node->nodeId, $stats['sent'], $stats['retry'], $stats['failed'], $stats['dead'], $stats['paused'] ? ' paused' : '');
+        $busy = $stats['sent'] + $stats['retry'] + $stats['failed'] + $stats['dead'] + $stats['gaps'] > 0;
+        printf("%s worker %s sent=%d retry=%d failed=%d dead=%d gaps=%d%s%s\n", date('H:i:s'), $s->node->nodeId, $stats['sent'], $stats['retry'], $stats['failed'], $stats['dead'], $stats['gaps'], $stats['paused'] ? ' paused' : '', $stats['blocked'] ? ' blocked(primary_node/hello)' : '');
+        if ($stats['blocked'] && time() < $until) {
+            sleep(5);
+        }
         if (!$busy && time() < $until) {
             sleep(2);
         }
@@ -58,9 +63,10 @@ try {
     foreach ($s->node->signals as $line) {
         echo '  signal: ', $line, "\n";
     }
-    // хранение: nonce 10 мин, inbox 30 дней (ARCH.md 3.5, 3.9)
+    // хранение: nonce 10 мин, inbox 30 дней (ARCH.md 3.5, 3.9), сигналы 90 дней
     (new Dsefremov\Tasksync\Transport\SqlNonceStore($s->db))->purge(time() - 600);
     $s->node->inbox->purge(time() - 30 * 86400);
+    $s->node->signalLog->purge(time() - 90 * 86400);
 } finally {
     $connection->unlock('tasksync_worker');
 }

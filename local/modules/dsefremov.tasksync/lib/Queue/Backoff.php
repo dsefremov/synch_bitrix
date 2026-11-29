@@ -14,7 +14,7 @@ final class Backoff
         private readonly int $baseSeconds = 30,
         private readonly int $capSeconds = 3600,
         private readonly float $jitter = 0.2,
-        private readonly int $maxAttempts = 15,
+        public readonly int $maxAttempts = 15,
         ?callable $random = null,
     ) {
         $this->random = $random ?? static fn(): float => mt_rand() / (mt_getrandmax() + 1);

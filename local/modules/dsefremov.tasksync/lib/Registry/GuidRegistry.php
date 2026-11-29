@@ -29,11 +29,20 @@ interface GuidRegistry
      */
     public function bind(string $guid, string $entityType, int $localId, string $originNode): GuidRecord;
 
-    /** Надгробие: запись остаётся, STATE=deleted, метка удаления сохраняется */
+    /**
+     * Надгробие: запись остаётся, STATE=deleted, метка удаления сохраняется. Удаление не новее
+     * последнего восстановления (HLC_RESTORED) устарело и ничего не меняет (ADR-011).
+     */
     public function markDeleted(string $guid, Hlc $hlc, ?string $entityType = null, ?string $originNode = null): GuidRecord;
 
-    /** Восстановление из корзины (ADR-003) */
-    public function restore(string $guid): void;
+    /**
+     * Снять надгробие операцией restore со своей меткой (ADR-011): только если $hlc новее HLC_DELETED.
+     * HLC_DELETED остаётся для истории, HLC_RESTORED = $hlc. Возвращает false, если удаление новее.
+     */
+    public function restore(string $guid, Hlc $hlc): bool;
+
+    /** Перепривязать GUID к новой локальной сущности (старая исчезла физически, восстановлена заново) */
+    public function relink(string $guid, int $localId): GuidRecord;
 
     /** Слияние дубля: $aliasGuid отныне указывает на $mainGuid */
     public function addAlias(string $aliasGuid, string $mainGuid): void;

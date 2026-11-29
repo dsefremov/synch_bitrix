@@ -29,7 +29,11 @@ final class EnvelopeFactory
             $record = $node->registry->findByGuid($entry->guid) ?? throw new \LogicException('GUID из outbox не найден в реестре');
             $op = $entry->op;
             $snapshot = null;
-            if ($op === Envelope::OP_UPSERT) {
+            $ref = [];
+            if ($op === Envelope::OP_RESTORE && ($record->isDeleted() || $record->hlcRestored === null)) {
+                $op = $record->isDeleted() ? Envelope::OP_DELETE : Envelope::OP_UPSERT; // после restore снова удалили
+            }
+            if ($op === Envelope::OP_UPSERT || $op === Envelope::OP_RESTORE) {
                 $snapshot = $record->localId === null || $record->isDeleted() ? null : $handler->snapshot($record->localId);
                 if ($snapshot === null) {
                     // сущности уже нет: отправляем удаление
@@ -50,6 +54,11 @@ final class EnvelopeFactory
                     $fields[$field] = ['v' => $value, 'hlc' => $versions[$field]->hlc];
                 }
                 $hlc = $node->clock->now();
+                if ($op === Envelope::OP_RESTORE) {
+                    // метка restore — момент восстановления; ссылка — снимаемое надгробие (ADR-011)
+                    $hlc = $record->hlcRestored;
+                    $ref = ['deleted_hlc' => (string) ($record->hlcDeleted ?? $record->hlcRestored)];
+                }
             } else {
                 $hlc = $record->hlcDeleted ?? $node->clock->now();
             }
@@ -62,7 +71,7 @@ final class EnvelopeFactory
             $seq = $node->cursors->next('out_seq');
             $envelope = new Envelope(
                 Uuid::v4(),
-                Envelope::opKey($entry->entityType, $record->guid, $op, $state->peerVersionSeen, $fields),
+                Envelope::opKey($entry->entityType, $record->guid, $op, $state->peerVersionSeen, $fields, $ref),
                 $node->nodeId,
                 $seq,
                 $entry->entityType,
@@ -74,9 +83,41 @@ final class EnvelopeFactory
                 $hlc,
                 $fields,
                 $snapshot === null ? [] : $handler->dependencies($snapshot),
+                [],
+                $ref,
             );
 
             return $node->outbox->freeze($entry->id, $seq, $envelope, $node->now());
         });
+    }
+
+    /**
+     * Служебный конверт gap (ADR-012): тот же seq, свой event_id, ссылка на событие, которое не будет
+     * доставлено. Получатель сдвигает applied_seq и ставит GUID в список «грязных» для сверки.
+     */
+    public function gap(OutboxEntry $entry, string $gapEventId, string $reason): Envelope
+    {
+        if ($entry->seq === null || $entry->eventId === null) {
+            throw new \LogicException('gap только для замороженной записи');
+        }
+        $ref = ['event_id' => $entry->eventId, 'reason' => mb_substr($reason, 0, 200)];
+
+        return new Envelope(
+            $gapEventId,
+            Envelope::opKey($entry->entityType, $entry->guid, Envelope::OP_GAP, 0, [], $ref),
+            $this->node->nodeId,
+            $entry->seq,
+            $entry->entityType,
+            1,
+            $entry->guid,
+            Envelope::OP_GAP,
+            0,
+            1,
+            $this->node->clock->now(),
+            [],
+            [],
+            [],
+            $ref,
+        );
     }
 }

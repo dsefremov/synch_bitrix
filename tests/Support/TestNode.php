@@ -34,7 +34,11 @@ final class TestNode
         $this->recorder = new ChangeRecorder($this->node);
         $this->receiver = new Receiver($this->node);
         $this->notes->listen(function (string $op, int $id): void {
-            $this->events[] = $this->recorder->onLocalChange(NoteHandler::TYPE, $id, $op === 'delete' ? 'delete' : 'upsert');
+            $this->events[] = $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
+                'delete' => 'delete',
+                'restore' => 'restore',
+                default => 'upsert',
+            });
         });
     }
 

@@ -20,6 +20,28 @@ final class ModuleLayoutTest extends TestCase
         }
     }
 
+    /** #13 в редакции Alfred: установщик создаёт таблицы реестра без UF, GUID только в реестре (ADR-004) */
+    public function testInstallerCreatesRegistryTablesWithoutUserFields(): void
+    {
+        $installer = (string) file_get_contents(self::DIR . '/install/index.php');
+        $sql = (string) file_get_contents(self::DIR . '/install/db/mysql/install.sql');
+        foreach (['CUserTypeEntity', 'UserTypeEntity', 'UF_SYNC_UID'] as $needle) {
+            self::assertStringNotContainsString($needle, $installer);
+            self::assertStringNotContainsString($needle, $sql);
+        }
+        preg_match_all('/CREATE TABLE IF NOT EXISTS (\w+)/', $sql, $m);
+        $tables = $m[1];
+        sort($tables);
+        self::assertSame([
+            'b_tasksync_conflict_log', 'b_tasksync_cursor', 'b_tasksync_dirty', 'b_tasksync_field_state', 'b_tasksync_guid',
+            'b_tasksync_guid_alias', 'b_tasksync_inbox', 'b_tasksync_nonce', 'b_tasksync_outbox', 'b_tasksync_signal', 'b_tasksync_state',
+        ], $tables);
+        $uninstall = (string) file_get_contents(self::DIR . '/install/db/mysql/uninstall.sql');
+        foreach ($tables as $table) {
+            self::assertStringContainsString('DROP TABLE IF EXISTS ' . $table . ';', $uninstall);
+        }
+    }
+
     public function testVersionFileIsValid(): void
     {
         $version = self::readVersion();

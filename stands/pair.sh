@@ -5,6 +5,7 @@
 # Секрет на экран не выводится. Повторный запуск с новым key_id добавляет ключ (ротация: старые остаются
 # принимаемыми); SIGN_KEY=<id> — каким ключом подписывать (по умолчанию key_id); удалить ключ: PAIR_DROP=<id>.
 # Ротация без простоя: 1) SIGN_KEY=k1 pair.sh a b k2  2) pair.sh a b k2  3) PAIR_DROP=k1 pair.sh a b k2
+# Проверка ADR-013: PRIMARY_OVERRIDE_FOR=b24b PRIMARY_OVERRIDE=b24b pair.sh … — на одном стенде другой primary_node.
 set -euo pipefail
 A=${1:?}; B=${2:?}; KEY_ID=${3:-k1}; SIGN_KEY=${SIGN_KEY:-$KEY_ID}
 STANDS_DIR=${STANDS_DIR:-/workspace/b24-stands}; DOCKER=${DOCKER:-docker}
@@ -31,7 +32,7 @@ return [
         'value' => [
             'node_id' => '$self',
             'peer_node_id' => '$peer',
-            'primary_node' => '$A',
+            'primary_node' => '$(if [ "$self" = "${PRIMARY_OVERRIDE_FOR:-}" ]; then echo "$PRIMARY_OVERRIDE"; else echo "$A"; fi)',
             'peer_url' => 'https://$peer.test',
             'sign_key_id' => '$SIGN_KEY',
             'keys' => [

@@ -84,8 +84,30 @@ final class SqlGuidRegistryTest extends TestCase
         $this->registry->markDeleted($record->guid, Hlc::parse('900-0-b24b'));
         self::assertSame('1000-0-b24a', (string) $this->registry->findByGuid($record->guid)?->hlcDeleted);
 
-        $this->registry->restore($record->guid);
-        self::assertFalse($this->registry->findByGuid($record->guid)?->isDeleted());
+        // restore старше удаления не снимает надгробие (ADR-011)
+        self::assertFalse($this->registry->restore($record->guid, Hlc::parse('999-0-b24b')));
+        self::assertTrue($this->registry->findByGuid($record->guid)?->isDeleted());
+
+        self::assertTrue($this->registry->restore($record->guid, Hlc::parse('1100-0-b24b')));
+        $restored = $this->registry->findByGuid($record->guid);
+        self::assertNotNull($restored);
+        self::assertFalse($restored->isDeleted());
+        self::assertSame('1100-0-b24b', (string) $restored->hlcRestored);
+        self::assertSame('1000-0-b24a', (string) $restored->hlcDeleted, 'метка удаления остаётся для истории');
+
+        // опоздавшее удаление, которое restore уже перекрыл, ничего не меняет
+        self::assertFalse($this->registry->markDeleted($record->guid, Hlc::parse('1050-0-b24a'))->isDeleted());
+        // новое удаление после restore — снова надгробие
+        self::assertTrue($this->registry->markDeleted($record->guid, Hlc::parse('1200-0-b24a'))->isDeleted());
+    }
+
+    public function testRelinkMovesGuidToNewLocalEntity(): void
+    {
+        $record = $this->registry->registerLocal('task', 7, 'b24a');
+        self::assertSame(9, $this->registry->relink($record->guid, 9)->localId);
+        $this->registry->registerLocal('task', 10, 'b24a');
+        $this->expectException(RegistryConflictException::class);
+        $this->registry->relink($record->guid, 10);
     }
 
     public function testTombstoneForUnknownGuid(): void

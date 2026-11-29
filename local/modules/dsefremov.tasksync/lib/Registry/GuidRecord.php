@@ -18,6 +18,7 @@ final readonly class GuidRecord
         public string $originNode,
         public string $state,
         public ?Hlc $hlcDeleted,
+        public ?Hlc $hlcRestored = null,
     ) {}
 
     public function isDeleted(): bool

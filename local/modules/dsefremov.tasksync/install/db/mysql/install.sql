@@ -1,7 +1,8 @@
 -- Таблицы ядра синхронизации (ARCH.md 3.1, 3.12.8, 3.13; docs/decisions.md ADR-004: GUID только здесь).
 -- Время в служебных полях — Unix-секунды (INT), чтобы SQL хранилищ был переносим (тесты на SQLite).
 
--- Реестр GUID ↔ локальный ID (#13). STATE: active | deleted (надгробие, HLC_DELETED — метка удаления).
+-- Реестр GUID ↔ локальный ID (#13). STATE: active | deleted (надгробие, HLC_DELETED — метка удаления;
+-- HLC_RESTORED — метка последнего восстановления, ADR-011). UF-полей модуль не создаёт (ADR-004).
 CREATE TABLE IF NOT EXISTS b_tasksync_guid (
     ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
     GUID BINARY(16) NOT NULL,
@@ -10,6 +11,7 @@ CREATE TABLE IF NOT EXISTS b_tasksync_guid (
     ORIGIN_NODE VARCHAR(32) NOT NULL,
     STATE VARCHAR(16) NOT NULL DEFAULT 'active',
     HLC_DELETED VARCHAR(64) NULL,
+    HLC_RESTORED VARCHAR(64) NULL,
     CREATED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UPDATED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (ID),
@@ -48,7 +50,8 @@ CREATE TABLE IF NOT EXISTS b_tasksync_field_state (
 );
 
 -- Исходящая очередь (#15). SEQ назначается при «заморозке» конверта, без дыр (курсор out_seq).
--- STATUS: pending | sending | sent | failed | parked | dead
+-- STATUS: pending | sending | sent | failed | parked | dead. GAP_STATE: pending | sent — служебный конверт gap
+-- для seq, который получатель так и не получит (dead или отказ пачки), ADR-012.
 CREATE TABLE IF NOT EXISTS b_tasksync_outbox (
     ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     SEQ BIGINT UNSIGNED NULL,
@@ -62,6 +65,8 @@ CREATE TABLE IF NOT EXISTS b_tasksync_outbox (
     ATTEMPTS INT UNSIGNED NOT NULL DEFAULT 0,
     NEXT_ATTEMPT_AT INT UNSIGNED NOT NULL DEFAULT 0,
     LAST_ERROR TEXT NULL,
+    GAP_EVENT_ID CHAR(36) NULL,
+    GAP_STATE VARCHAR(8) NULL,
     CREATED_AT INT UNSIGNED NOT NULL,
     UPDATED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (ID),
@@ -120,4 +125,24 @@ CREATE TABLE IF NOT EXISTS b_tasksync_cursor (
     NAME VARCHAR(64) NOT NULL,
     VALUE BIGINT NOT NULL,
     PRIMARY KEY (NAME)
+);
+
+-- Сигналы для администратора до админки этапа 7 (ADR-012, ADR-013, ADR-014)
+CREATE TABLE IF NOT EXISTS b_tasksync_signal (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    CODE VARCHAR(32) NOT NULL,
+    MESSAGE TEXT NOT NULL,
+    CREATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (ID),
+    KEY ix_tasksync_signal_code (CODE, CREATED_AT)
+);
+
+-- Список «грязных» GUID, уровень 1 восстановления (ARCH.md 3.13.3, ADR-012)
+CREATE TABLE IF NOT EXISTS b_tasksync_dirty (
+    GUID BINARY(16) NOT NULL,
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    REASON VARCHAR(16) NOT NULL,
+    SINCE INT UNSIGNED NOT NULL,
+    UPDATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (GUID)
 );

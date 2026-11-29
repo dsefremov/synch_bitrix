@@ -10,7 +10,7 @@ use Dsefremov\Tasksync\Guid\Uuid;
 
 final class SqlGuidRegistry implements GuidRegistry
 {
-    private const COLUMNS = 'LOWER(HEX(GUID)) AS GUID_HEX, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE, HLC_DELETED';
+    private const COLUMNS = 'LOWER(HEX(GUID)) AS GUID_HEX, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE, HLC_DELETED, HLC_RESTORED';
 
     public function __construct(private readonly Db $db) {}
 
@@ -99,6 +99,9 @@ final class SqlGuidRegistry implements GuidRegistry
                 throw new \InvalidArgumentException('Для неизвестного GUID нужны тип и узел');
             }
             $this->insert($guid, $entityType, null, $originNode, GuidRecord::STATE_DELETED, $hlc);
+        } elseif ($record->hlcRestored !== null && $hlc->compare($record->hlcRestored) <= 0) {
+            // удаление, которое уже снято более поздним restore: устарело
+            return $record;
         } elseif (!$record->isDeleted() || $record->hlcDeleted === null || $hlc->compare($record->hlcDeleted) > 0) {
             $this->db->execute(
                 'UPDATE b_tasksync_guid SET STATE = ?, HLC_DELETED = ? WHERE GUID = UNHEX(?)',
@@ -109,16 +112,36 @@ final class SqlGuidRegistry implements GuidRegistry
         return $this->findByGuid($guid) ?? throw new \LogicException('Запись реестра не найдена после удаления');
     }
 
-    public function restore(string $guid): void
+    public function restore(string $guid, Hlc $hlc): bool
     {
         $record = $this->findByGuid($guid);
         if ($record === null) {
-            return;
+            return false;
+        }
+        if ($record->isDeleted() && $record->hlcDeleted !== null && $hlc->compare($record->hlcDeleted) <= 0) {
+            return false; // удаление новее восстановления — надгробие остаётся
+        }
+        if ($record->hlcRestored !== null && $hlc->compare($record->hlcRestored) <= 0 && !$record->isDeleted()) {
+            return true; // это восстановление уже учтено
         }
         $this->db->execute(
-            'UPDATE b_tasksync_guid SET STATE = ?, HLC_DELETED = NULL WHERE GUID = UNHEX(?)',
-            [GuidRecord::STATE_ACTIVE, self::hex($record->guid)],
+            'UPDATE b_tasksync_guid SET STATE = ?, HLC_RESTORED = ? WHERE GUID = UNHEX(?)',
+            [GuidRecord::STATE_ACTIVE, (string) $hlc, self::hex($record->guid)],
         );
+
+        return true;
+    }
+
+    public function relink(string $guid, int $localId): GuidRecord
+    {
+        $record = $this->findByGuid($guid) ?? throw new \InvalidArgumentException('GUID не найден в реестре');
+        $other = $this->findByLocal($record->entityType, $localId);
+        if ($other !== null && $other->guid !== $record->guid) {
+            throw new RegistryConflictException(sprintf('%s #%d уже связан с GUID %s', $record->entityType, $localId, $other->guid));
+        }
+        $this->db->execute('UPDATE b_tasksync_guid SET LOCAL_ID = ? WHERE GUID = UNHEX(?)', [$localId, self::hex($record->guid)]);
+
+        return new GuidRecord($record->guid, $record->entityType, $localId, $record->originNode, $record->state, $record->hlcDeleted, $record->hlcRestored);
     }
 
     public function addAlias(string $aliasGuid, string $mainGuid): void
@@ -156,6 +179,7 @@ final class SqlGuidRegistry implements GuidRegistry
     private static function record(array $row): GuidRecord
     {
         $hlc = $row['HLC_DELETED'];
+        $restored = $row['HLC_RESTORED'] ?? null;
 
         return new GuidRecord(
             Uuid::fromBinary((string) hex2bin((string) $row['GUID_HEX'])),
@@ -164,6 +188,7 @@ final class SqlGuidRegistry implements GuidRegistry
             (string) $row['ORIGIN_NODE'],
             (string) $row['STATE'],
             $hlc === null || $hlc === '' ? null : Hlc::parse((string) $hlc),
+            $restored === null || $restored === '' ? null : Hlc::parse((string) $restored),
         );
     }
 }

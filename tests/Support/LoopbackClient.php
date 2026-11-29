@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Tests\Support;
 
-use Dsefremov\Tasksync\Envelope\Capabilities;
-use Dsefremov\Tasksync\Sync\Hello;
-use Dsefremov\Tasksync\Transport\AuthException;
+use Dsefremov\Tasksync\Sync\Endpoint;
 use Dsefremov\Tasksync\Transport\CurlPeerClient;
 use Dsefremov\Tasksync\Transport\PeerClient;
 use Dsefremov\Tasksync\Transport\PeerResponse;
@@ -15,11 +13,15 @@ use Dsefremov\Tasksync\Transport\Signer;
 
 /**
  * Клиент «по проводу» без сети: подписывает запрос как CurlPeerClient и прогоняет его через
- * RequestVerifier и Receiver второго стенда — как это делает D7-контроллер модуля.
+ * Endpoint второго стенда (подпись → действие) — тот же путь, что у D7-контроллера модуля.
  */
 final class LoopbackClient implements PeerClient
 {
     public bool $down = false;
+    /** @var list<string> все вызванные действия (calls — только receive) */
+    public array $actions = [];
+    /** @var list<string> журнал эндпоинта пира */
+    public array $log = [];
     public int $calls = 0;
     /** @var list<string> */
     public array $bodies = [];
@@ -35,7 +37,10 @@ final class LoopbackClient implements PeerClient
 
     public function call(string $action, ?string $body): PeerResponse
     {
-        ++$this->calls;
+        if ($action === 'receive') {
+            ++$this->calls;
+        }
+        $this->actions[] = $action;
         if ($this->down) {
             return new PeerResponse(0, '', 'Connection refused');
         }
@@ -46,23 +51,13 @@ final class LoopbackClient implements PeerClient
         if ($this->tamper !== null) {
             $payload = $this->tamper;
         }
-        $this->bodies[] = $payload;
-        try {
-            $this->verifier->verify($method, $path, $headers, $payload, $this->fromIp, true, intdiv($this->peer->time->ms, 1000));
-        } catch (AuthException $e) {
-            return new PeerResponse($e->status, (string) json_encode(['error' => $e->getMessage()]));
+        if ($action === 'receive') {
+            $this->bodies[] = $payload;
         }
-        $data = json_decode($payload, true);
-        $result = match ($action) {
-            'receive' => $this->peer->receiver->receive(\is_array($data) ? $data : []),
-            'hello' => (function () use ($data): array {
-                Hello::accept($this->peer->node, \is_array($data) ? $data : []);
+        $endpoint = new Endpoint($this->peer->node, $this->verifier);
+        $result = $endpoint->handle($action, $method, $path, $headers, $payload, $this->fromIp, true, intdiv($this->peer->time->ms, 1000));
+        array_push($this->log, ...$endpoint->log);
 
-                return Hello::build($this->peer->node);
-            })(),
-            default => Capabilities::describe($this->peer->node->nodeId, $this->peer->node->handlers),
-        };
-
-        return new PeerResponse(200, (string) json_encode($result));
+        return new PeerResponse($result['status'], (string) json_encode($result['body']));
     }
 }

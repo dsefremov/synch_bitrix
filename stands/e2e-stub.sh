@@ -8,7 +8,7 @@ DOCKER=${DOCKER:-docker}; export DOCKER
 A=b24a; B=b24b
 step() { echo; echo "=== $(date +%H:%M:%S) $*"; }
 st() { ./stub.sh "$@"; }
-q() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+q() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$@"; }
 notes() { st "$1" state | q "[(n['TITLE'], n['BODY'], n['TAGS']) for n in d['notes']]"; }
 outbox() { st "$1" state | q "[(o['SEQ'], o['OP'], o['STATUS'], o['ATTEMPTS']) for o in d['outbox']]"; }
 work() { ./worker.sh "$1" "${@:2}"; }
@@ -102,6 +102,47 @@ st $A update "{\"guid\":\"$G3\",\"fields\":{\"TITLE\":\"ротация: шаг 3
 echo "notes $A: $(notes $A)"
 echo "notes $B: $(notes $B)"
 
-step "11. Итог: очереди пусты, состояние совпадает"
+step "11. Восстановление из корзины: restore со своей меткой снимает надгробие на $B (ADR-011)"
+st $A delete "{\"guid\":\"$G3\"}" >/dev/null; work $A
+echo "registry $B: $(st $B state | q "[(r['STATE'], r['HLC_DELETED'], r['HLC_RESTORED']) for r in d['registry'] if r['GUID']==sys.argv[2].replace('-','')]" "$G3")"
+st $A restore "{\"guid\":\"$G3\"}" | q "d['restored']"
+echo "outbox $A: $(outbox $A | tail -c 120)"
+work $A
+echo "registry $B: $(st $B state | q "[(r['STATE'], r['HLC_DELETED'], r['HLC_RESTORED']) for r in d['registry'] if r['GUID']==sys.argv[2].replace('-','')]" "$G3")"
+echo "notes $B: $(notes $B)"
+echo "правка без restore после нового удаления игнорируется — см. шаг 8 (delete_wins в журнале)"
+
+step "12. dead в середине потока не блокирует следующие seq: gap (ADR-012)"
+$DOCKER stop b24b_nginx >/dev/null
+G4=$(st $A add '{"title":"не доедет (dead)"}' | q "d['guid']")
+work $A || true
+st $A dead | q "d['dead']"
+$DOCKER start b24b_nginx >/dev/null; sleep 2
+G5=$(st $A add '{"title":"после dead"}' | q "d['guid']")
+work $A
+echo "outbox $A: $(st $A state | q "[(o['SEQ'], o['STATUS'], o['GAP_STATE']) for o in d['outbox'][-2:]]")"
+echo "cursors: $A out_seq=$(st $A state | q "{c['NAME']: c['VALUE'] for c in d['cursors']}['out_seq']"), $B applied_seq=$(st $B state | q "{c['NAME']: c['VALUE'] for c in d['cursors']}['applied_seq:b24a']")"
+echo "notes $B: $(notes $B)"
+echo "dirty $B: $(st $B state | q "[(x['GUID'][:8], x['REASON']) for x in d['dirty']]")  (G4=${G4:0:8})"
+echo "dirty $A: $(st $A state | q "[(x['GUID'][:8], x['REASON']) for x in d['dirty']]")"
+for s in $A $B; do echo "signals $s: $(st $s state | q "[(x['CODE'], x['MESSAGE'][:90]) for x in d['signals'] if x['CODE'] in ('gap_received','outbox_dead')]")"; done
+
+step "13. primary_node не совпадает: синхронизация не начинается, сигнал на обоих (ADR-013)"
+PRIMARY_OVERRIDE_FOR=$B PRIMARY_OVERRIDE=$B ./pair.sh $A $B "$KEY_NEW" | sed 's/ключи:.*//'
+G6=$(st $A add '{"title":"при несовпадении primary_node"}' | q "d['guid']")
+work $A --hello || true
+st $B caps | q "(d['peer_capabilities']['http'], d['peer_capabilities']['body'].get('primary_node'))"
+echo "notes $B (новой нет): $(notes $B)"
+for s in $A $B; do echo "signals $s: $(st $s state | q "[x['MESSAGE'][:110] for x in d['signals'] if x['CODE']=='primary_node_mismatch']")"; done
+./pair.sh $A $B "$KEY_NEW" >/dev/null
+work $A --hello
+echo "после исправления настроек notes $B: $(notes $B)"
+
+step "14. Пульс воркера: нет пульса > 5 мин — сигнал (ADR-014)"
+st $A heartbeat_age '{"seconds":400}' >/dev/null
+work $B --hello   # подписанный hello с $B — $A проверяет пульс в эндпоинте
+echo "signals $A: $(st $A state | q "[x['MESSAGE'] for x in d['signals'] if x['CODE']=='worker_heartbeat_missing']")"
+
+step "15. Итог: очереди пусты (кроме имитированного dead), состояние совпадает"
 for s in $A $B; do echo "$s outbox: $(st $s state | q "sorted(set(o['STATUS'] for o in d['outbox']))")"; done
-diff <(notes $A) <(notes $B) && echo "заметки на $A и $B совпадают"
+diff <(notes $A | python3 -c "import sys,ast; print(sorted(t for t in ast.literal_eval(sys.stdin.read()) if t[0]!='не доедет (dead)'))") <(notes $B | python3 -c "import sys,ast; print(sorted(ast.literal_eval(sys.stdin.read())))") && echo "заметки на $A и $B совпадают (dead-заметка на $B ждёт сверки этапа 5 — она в списке dirty)"

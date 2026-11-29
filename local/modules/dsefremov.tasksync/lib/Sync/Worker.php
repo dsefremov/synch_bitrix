@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Sync;
 
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Queue\Backoff;
 use Dsefremov\Tasksync\Queue\OutboxEntry;
+use Dsefremov\Tasksync\Queue\SqlDirtyList;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Queue\SqlOutbox;
 use Dsefremov\Tasksync\Transport\PeerClient;
@@ -14,7 +16,9 @@ use Dsefremov\Tasksync\Transport\PeerResponse;
 /**
  * Воркер отправки (#15, ARCH.md 3.4): берёт pending, замораживает снимок, шлёт пачкой, разбирает итоги.
  * Сеть/5xx/429 — повтор с растущей паузой; 401/403 — пауза отправки; прочие 4xx — failed без повторов.
- * Один экземпляр на стенд обеспечивает вызывающий (GET_LOCK в CLI-обёртке).
+ * Один экземпляр на стенд обеспечивает вызывающий (GET_LOCK в CLI-обёртке и агенте). Каждый прогон —
+ * пульс (ADR-014); без рукопожатия hello с совпавшим primary_node отправки нет (ADR-013); dead и
+ * отклонённые пачки закрываются конвертом gap (ADR-012).
  */
 final class Worker
 {
@@ -32,21 +36,27 @@ final class Worker
         private readonly int $batchSize = 50,
     ) {}
 
-    /** @return array{sent: int, retry: int, failed: int, dead: int, paused: bool} */
+    /** @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} */
     public function runOnce(): array
     {
         $now = $this->node->now();
-        $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'paused' => false];
+        $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'paused' => false, 'blocked' => false];
+        Heartbeat::beat($this->node);
         if ($this->node->cursors->get('paused_until') > $now) {
             $stats['paused'] = true;
 
             return $stats;
         }
+        // без рукопожатия с совпавшим primary_node синхронизация не начинается (ADR-013)
+        if (!Hello::handshakeDone($this->node)) {
+            if (!$this->helloIfDue(!Hello::blocked($this->node))) {
+                $stats['blocked'] = true;
+
+                return $stats;
+            }
+        }
         $this->node->outbox->releaseStuck($now - self::STUCK_SECONDS, $now);
         $entries = $this->node->outbox->claim($now, $this->batchSize);
-        if ($entries === []) {
-            return $stats;
-        }
         $factory = new EnvelopeFactory($this->node);
         $frozen = [];
         $payloads = [];
@@ -54,13 +64,20 @@ final class Worker
             try {
                 $entry = $factory->freeze($entry);
             } catch (\Throwable $e) {
-                $this->count($stats, $this->node->outbox->markRetry($entry->id, 'freeze: ' . $e->getMessage(), $now, $this->backoff));
+                $this->retry($entry, 'freeze: ' . $e->getMessage(), $now, $stats);
                 continue;
             }
             $frozen[(string) $entry->eventId] = $entry;
             $payloads[] = (string) $entry->payload;
         }
-        if ($frozen === []) {
+        // seq, которые получатель не дождётся, закрываются служебным gap (ADR-012)
+        $gaps = [];
+        foreach ($this->node->outbox->pendingGaps($this->batchSize) as $gap) {
+            $envelope = $factory->gap($gap['entry'], $gap['gap_event_id'], $gap['error']);
+            $gaps[$gap['gap_event_id']] = $gap['entry'];
+            $payloads[] = json_encode($envelope->toArray(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        }
+        if ($payloads === []) {
             return $stats;
         }
         $body = '{"envelopes":[' . implode(',', $payloads) . ']}';
@@ -74,6 +91,13 @@ final class Worker
         }
         $handled = [];
         foreach ($data['results'] as $result) {
+            if (\is_array($result) && \is_string($result['event_id'] ?? null) && isset($gaps[$result['event_id']])) {
+                if (\in_array($result['status'] ?? null, [SqlInbox::APPLIED, SqlInbox::SKIPPED, SqlInbox::CONFLICT], true)) {
+                    $this->node->outbox->markGapSent($gaps[$result['event_id']]->id, $now);
+                    ++$stats['gaps'];
+                }
+                continue;
+            }
             if (!\is_array($result) || !\is_string($result['event_id'] ?? null) || !isset($frozen[$result['event_id']])) {
                 continue;
             }
@@ -90,12 +114,12 @@ final class Worker
                 $this->log[] = sprintf('seq %d отклонён получателем: %s', (int) $entry->seq, $error);
             } else {
                 // parked (ждёт зависимость) или временная ошибка получателя
-                $this->count($stats, $this->node->outbox->markRetry($entry->id, $status . ': ' . $error, $now, $this->backoff));
+                $this->retry($entry, $status . ': ' . $error, $now, $stats);
             }
         }
         foreach ($frozen as $entry) {
             if (!isset($handled[$entry->id])) {
-                $this->count($stats, $this->node->outbox->markRetry($entry->id, 'нет итога в ответе', $now, $this->backoff));
+                $this->retry($entry, 'нет итога в ответе', $now, $stats);
             }
         }
         if (\is_int($data['applied_seq'] ?? null)) {
@@ -116,6 +140,16 @@ final class Worker
         $this->node->cursors->set('last_hello_sent', $now);
         $response = $this->client->call('hello', json_encode(Hello::build($this->node), JSON_THROW_ON_ERROR));
         $data = $response->status === 200 ? $response->json() : null;
+        if ($response->status === 409) {
+            // пир отверг рукопожатие: у него другой primary_node (ADR-013)
+            if (!Hello::blocked($this->node)) {
+                $this->node->signal(SqlSignalLog::PRIMARY_MISMATCH, sprintf('пир %s отклонил hello: primary_node не совпадает (здесь %s); синхронизация остановлена', $this->node->peerNodeId, $this->node->primaryNode));
+            }
+            $this->node->cursors->set(Hello::MISMATCH, 1);
+            $this->node->cursors->set(Hello::HANDSHAKE_AT, 0);
+
+            return false;
+        }
         if ($data === null) {
             $this->log[] = sprintf('hello: HTTP %d %s', $response->status, (string) $response->error);
             if ($response->isAuthError()) {
@@ -124,14 +158,20 @@ final class Worker
 
             return false;
         }
-        Hello::accept($this->node, $data);
+        try {
+            Hello::accept($this->node, $data);
+        } catch (PrimaryNodeMismatchException $e) {
+            $this->log[] = sprintf('hello: primary_node не совпадает (здесь %s, у пира %s) — синхронизация остановлена', $e->ours, $e->theirs);
+
+            return false;
+        }
 
         return true;
     }
 
     /**
      * @param array<string, OutboxEntry>                                         $frozen
-     * @param array{sent: int, retry: int, failed: int, dead: int, paused: bool} $stats
+     * @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} $stats
      */
     private function failBatch(array $frozen, PeerResponse $response, int $now, array &$stats): void
     {
@@ -143,21 +183,27 @@ final class Worker
         }
         foreach ($frozen as $entry) {
             if ($response->isRetryable() || $response->isAuthError() || $response->status === 200) {
-                $this->count($stats, $this->node->outbox->markRetry($entry->id, $error, $now, $this->backoff));
+                $this->retry($entry, $error, $now, $stats);
             } else {
-                $this->node->outbox->markFailed($entry->id, $error, $now);
+                // получатель этих seq не видел: failed + gap (ADR-012)
+                $this->node->outbox->markFailedUndelivered($entry->id, $error, $now);
+                $this->node->dirty->add($entry->guid, $entry->entityType, SqlDirtyList::REASON_DEAD, $now);
                 ++$stats['failed'];
             }
         }
     }
 
-    /** @param array{sent: int, retry: int, failed: int, dead: int, paused: bool} $stats */
-    private function count(array &$stats, string $status): void
+    /** @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} $stats */
+    private function retry(OutboxEntry $entry, string $error, int $now, array &$stats): void
     {
-        if ($status === SqlOutbox::DEAD) {
-            ++$stats['dead'];
-        } else {
+        if ($this->node->outbox->markRetry($entry->id, $error, $now, $this->backoff) !== SqlOutbox::DEAD) {
             ++$stats['retry'];
+
+            return;
         }
+        ++$stats['dead'];
+        // сущность — в список «грязных» (сверка перешлёт состояние), seq закроет gap (ADR-012)
+        $this->node->dirty->add($entry->guid, $entry->entityType, SqlDirtyList::REASON_DEAD, $now);
+        $this->node->signal(SqlSignalLog::OUTBOX_DEAD, sprintf('outbox #%d (%s %s, seq %s) — dead после %d попыток: %s', $entry->id, $entry->entityType, $entry->guid, $entry->seq === null ? '-' : (string) $entry->seq, $this->backoff->maxAttempts, $error));
     }
 }

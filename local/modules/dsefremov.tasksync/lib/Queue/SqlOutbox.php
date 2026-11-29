@@ -22,6 +22,8 @@ final class SqlOutbox
     public const FAILED = 'failed';
     public const PARKED = 'parked';
     public const DEAD = 'dead';
+    public const GAP_PENDING = 'pending';
+    public const GAP_SENT = 'sent';
 
     private const COLUMNS = 'ID, SEQ, EVENT_ID, ENTITY_TYPE, LOWER(HEX(GUID)) AS GUID_HEX, OP, PAYLOAD, STATUS, ATTEMPTS';
 
@@ -34,11 +36,15 @@ final class SqlOutbox
 
         return $this->db->transaction(function () use ($entityType, $hex, $op, $now): int {
             $row = $this->db->fetchOne(
-                'SELECT ID FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = ? AND PAYLOAD IS NULL ORDER BY ID DESC',
+                'SELECT ID, OP FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = ? AND PAYLOAD IS NULL ORDER BY ID DESC',
                 [$hex, self::PENDING],
             );
             if ($row !== null) {
                 $id = (int) $row['ID'];
+                if ($row['OP'] === Envelope::OP_RESTORE && $op === Envelope::OP_UPSERT) {
+                    // правка после восстановления едет внутри restore (снимок берётся при заморозке)
+                    $op = Envelope::OP_RESTORE;
+                }
                 $this->db->execute('UPDATE b_tasksync_outbox SET OP = ?, UPDATED_AT = ? WHERE ID = ?', [$op, $now, $id]);
 
                 return $id;
@@ -98,7 +104,17 @@ final class SqlOutbox
         $this->setStatus($id, self::FAILED, $now, $error);
     }
 
-    /** Повтор позже или dead, если попытки исчерпаны. Возвращает новый статус. */
+    /**
+     * Пачка отклонена целиком (4xx) — получатель этих seq не видел: failed без повторов, но seq
+     * закрывается служебным gap (ADR-012), иначе водяной знак получателя встанет навсегда.
+     */
+    public function markFailedUndelivered(int $id, string $error, int $now): void
+    {
+        $this->setStatus($id, self::FAILED, $now, $error);
+        $this->requestGap($id);
+    }
+
+    /** Повтор позже или dead, если попытки исчерпаны (замороженный dead получает gap, ADR-012). Возвращает новый статус. */
     public function markRetry(int $id, string $error, int $now, Backoff $backoff): string
     {
         $entry = $this->get($id) ?? throw new \LogicException('Запись outbox пропала');
@@ -108,8 +124,38 @@ final class SqlOutbox
             'UPDATE b_tasksync_outbox SET STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, UPDATED_AT = ? WHERE ID = ?',
             [$status, $attempts, $now + $backoff->delaySeconds($attempts), mb_substr($error, 0, 2000), $now, $id],
         );
+        if ($status === self::DEAD) {
+            $this->requestGap($id);
+        }
 
         return $status;
+    }
+
+    private function requestGap(int $id): void
+    {
+        $this->db->execute(
+            'UPDATE b_tasksync_outbox SET GAP_STATE = ?, GAP_EVENT_ID = ? WHERE ID = ? AND SEQ IS NOT NULL AND GAP_STATE IS NULL',
+            [self::GAP_PENDING, Uuid::v4(), $id],
+        );
+    }
+
+    /** @return list<array{entry: OutboxEntry, gap_event_id: string, error: string}> seq, которые надо закрыть gap */
+    public function pendingGaps(int $limit): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll(
+            'SELECT ' . self::COLUMNS . ', GAP_EVENT_ID, LAST_ERROR FROM b_tasksync_outbox WHERE GAP_STATE = ? ORDER BY SEQ LIMIT ' . max(1, $limit),
+            [self::GAP_PENDING],
+        ) as $row) {
+            $out[] = ['entry' => self::entry($row, (string) $row['STATUS']), 'gap_event_id' => (string) $row['GAP_EVENT_ID'], 'error' => (string) ($row['LAST_ERROR'] ?? '')];
+        }
+
+        return $out;
+    }
+
+    public function markGapSent(int $id, int $now): void
+    {
+        $this->db->execute('UPDATE b_tasksync_outbox SET GAP_STATE = ?, UPDATED_AT = ? WHERE ID = ?', [self::GAP_SENT, $now, $id]);
     }
 
     /** Есть неотправленная или неподтверждённая запись по сущности */

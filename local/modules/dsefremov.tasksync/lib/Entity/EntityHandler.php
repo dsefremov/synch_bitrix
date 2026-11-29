@@ -56,6 +56,12 @@ interface EntityHandler
     public function delete(int $localId): void;
 
     /**
+     * Восстановить локально удалённую сущность штатно (из корзины), ADR-011. false — восстановить
+     * нечем (стёрта физически): ядро создаст сущность заново через apply(null, …) и перепривяжет GUID.
+     */
+    public function restore(int $localId): bool;
+
+    /**
      * GUID сущностей, без которых применение невозможно (родительская задача, автор…).
      *
      * @param array<string, mixed> $fields

@@ -65,6 +65,15 @@ final class SqlInbox
         }
     }
 
+    /** Событие, ждавшее зависимость, закрыто gap: больше не придёт (ADR-012) */
+    public function closeParked(string $eventId, int $now): void
+    {
+        $this->db->execute(
+            'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = NULL, RECEIVED_AT = ? WHERE EVENT_ID = ? AND STATUS = ?',
+            [self::SKIPPED, '{"reason":"закрыто gap"}', $now, $eventId, self::PARKED],
+        );
+    }
+
     /** Сдвиг applied_seq узла по сплошному префиксу итоговых записей */
     public function contiguousApplied(string $originNode, int $current): int
     {

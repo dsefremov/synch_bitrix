@@ -8,11 +8,13 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Dsefremov\Tasksync\Module;
 use Dsefremov\Tasksync\Queue\Backoff;
+use Dsefremov\Tasksync\Sync\Heartbeat;
 use Dsefremov\Tasksync\Sync\Worker;
 
 /**
- * Агент модуля (раз в минуту, агенты стенда идут из cron: cron_events.php): прогон воркера с блокировкой
- * БД tasksync_worker — тот же замок, что у cli/worker.php, поэтому параллельно они не работают.
+ * Запасной путь воркера (ADR-014). Основной — cli/worker.php из cron раз в минуту. Агент проверяет пульс:
+ * если cron-воркер молчит дольше 2 минут, агент сам прогоняет воркер (тот же замок GET_LOCK
+ * tasksync_worker, параллельно они не работают); нет пульса дольше 5 минут — сигнал в журнал.
  */
 final class Agent
 {
@@ -26,6 +28,10 @@ final class Agent
         }
         try {
             $s = ServiceFactory::get();
+            Heartbeat::check($s->node);
+            if (!Heartbeat::agentShouldRun($s->node)) {
+                return self::CALL; // cron-воркер жив — агенту делать нечего
+            }
             $worker = new Worker(
                 $s->node,
                 $s->peerClient(),
@@ -39,7 +45,7 @@ final class Agent
                     break;
                 }
             }
-            foreach (array_merge($worker->log, $s->node->signals) as $line) {
+            foreach ($worker->log as $line) {
                 AddMessage2Log('[tasksync] ' . $line, Module::ID);
             }
         } catch (\Throwable $e) {

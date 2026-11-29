@@ -10,6 +10,7 @@ use Dsefremov\Tasksync\State\SqlCursorStore;
 /**
  * Хранилище образцовой сущности «заметка» (таблица b_tasksync_stub_note). Имитирует сущность портала:
  * после каждой записи вызывает слушателей, как штатное событие Битрикс (OnAfterAdd/Update/Delete).
+ * Удаление — в «корзину» (DELETED='Y'), restore возвращает заметку с тем же ID, как корзина задач.
  * Нужна для тестов ядра и проверки на стендах без задач (#19); в установщик не входит.
  */
 final class NoteStore
@@ -26,10 +27,16 @@ final class NoteStore
 
     public function ensureTable(): void
     {
-        $this->db->execute('CREATE TABLE IF NOT EXISTS b_tasksync_stub_note (ID BIGINT NOT NULL PRIMARY KEY, TITLE VARCHAR(255) NOT NULL, BODY TEXT NULL, TAGS TEXT NULL)');
+        $this->db->execute("CREATE TABLE IF NOT EXISTS b_tasksync_stub_note (ID BIGINT NOT NULL PRIMARY KEY, TITLE VARCHAR(255) NOT NULL, BODY TEXT NULL, TAGS TEXT NULL, DELETED CHAR(1) NOT NULL DEFAULT 'N')");
+        try {
+            $this->db->fetchOne('SELECT DELETED FROM b_tasksync_stub_note WHERE ID = 0');
+        } catch (\Throwable) {
+            // таблица этапа 2 без корзины
+            $this->db->execute("ALTER TABLE b_tasksync_stub_note ADD COLUMN DELETED CHAR(1) NOT NULL DEFAULT 'N'");
+        }
     }
 
-    /** @param callable(string, int): void $listener ('add'|'update'|'delete', id) */
+    /** @param callable(string, int): void $listener ('add'|'update'|'delete'|'restore', id) */
     public function listen(callable $listener): void
     {
         $this->listeners[] = $listener;
@@ -69,14 +76,25 @@ final class NoteStore
 
     public function delete(int $id): void
     {
-        $this->db->execute('DELETE FROM b_tasksync_stub_note WHERE ID = ?', [$id]);
+        $this->db->execute("UPDATE b_tasksync_stub_note SET DELETED = 'Y' WHERE ID = ?", [$id]);
         $this->fire('delete', $id);
+    }
+
+    /** Вернуть из корзины; false — заметки нет или она не удалена */
+    public function restore(int $id): bool
+    {
+        if ($this->db->execute("UPDATE b_tasksync_stub_note SET DELETED = 'N' WHERE ID = ? AND DELETED = 'Y'", [$id]) === 0) {
+            return false;
+        }
+        $this->fire('restore', $id);
+
+        return true;
     }
 
     /** @return array{ID: int, TITLE: string, BODY: string, TAGS: list<string>}|null */
     public function get(int $id): ?array
     {
-        $row = $this->db->fetchOne('SELECT ID, TITLE, BODY, TAGS FROM b_tasksync_stub_note WHERE ID = ?', [$id]);
+        $row = $this->db->fetchOne("SELECT ID, TITLE, BODY, TAGS FROM b_tasksync_stub_note WHERE ID = ? AND DELETED = 'N'", [$id]);
         if ($row === null) {
             return null;
         }
@@ -94,7 +112,7 @@ final class NoteStore
     public function all(): array
     {
         $out = [];
-        foreach ($this->db->fetchAll('SELECT ID FROM b_tasksync_stub_note ORDER BY ID') as $row) {
+        foreach ($this->db->fetchAll("SELECT ID FROM b_tasksync_stub_note WHERE DELETED = 'N' ORDER BY ID") as $row) {
             $note = $this->get((int) $row['ID']);
             if ($note !== null) {
                 $out[] = $note;

@@ -54,6 +54,11 @@ final class HandlerRegistryTest extends TestCase
 
             public function delete(int $localId): void {}
 
+            public function restore(int $localId): bool
+            {
+                return false;
+            }
+
             public function dependencies(array $fields): array
             {
                 return [];
@@ -66,7 +71,7 @@ final class HandlerRegistryTest extends TestCase
         $registry = new HandlerRegistry();
         $registry->register(new NoteHandler(new NoteStore(SqliteSchema::create())));
         $registry->register(self::handler('crm_deal', 1, [1]));
-        $caps = Capabilities::describe('b24a', $registry);
+        $caps = Capabilities::describe('b24a', $registry, 'b24a');
         self::assertSame('tasksync.envelope/1', $caps['envelope']);
         self::assertSame(['current' => 1, 'supported' => [1]], $caps['entities']['crm_deal']);
         self::assertSame(['current' => 2, 'supported' => [1, 2]], $caps['entities']['stub_note']);
