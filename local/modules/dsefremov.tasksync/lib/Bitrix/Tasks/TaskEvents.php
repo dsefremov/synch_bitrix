@@ -46,10 +46,18 @@ final class TaskEvents
         }
         $p = $event->getParameter('id');
         $id = (int) (\is_array($p) ? ($p['ID'] ?? 0) : $p);
+        $fields = $event->getParameter('fields');
         try {
             $f = ServiceFactory::get();
-            if ($f->node->handlers->has(TaskHandler::TYPE) && $f->node->registry->findByLocal(TaskHandler::TYPE, $id)?->isDeleted()) {
+            if (!$f->node->handlers->has(TaskHandler::TYPE)) {
+                return;
+            }
+            $record = $f->node->registry->findByLocal(TaskHandler::TYPE, $id);
+            if ($record?->isDeleted()) {
                 $f->recorder->onLocalChange(TaskHandler::TYPE, $id, Envelope::OP_RESTORE, ActingUser::current());
+            } elseif ($record !== null && \is_array($fields) && \array_key_exists('ACTIVITY_DATE', $fields)) {
+                // активность задачи (чек-лист, чат): удаление пункта чек-листа события не даёт — сверка (ADR-001)
+                $f->checklists?->reconcile($id, ActingUser::current());
             }
         } catch (\Throwable $e) {
             AddMessage2Log('[tasksync] restore задачи ' . $id . ': ' . $e->getMessage(), Module::ID);

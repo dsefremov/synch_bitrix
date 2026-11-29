@@ -6,6 +6,8 @@ namespace Dsefremov\Tasksync\Tests\Support;
 
 use Dsefremov\Tasksync\Db\PdoDb;
 use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
@@ -16,6 +18,7 @@ use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Sync\Receiver;
+use Dsefremov\Tasksync\Sync\SyncContext;
 
 /** Стенд в памяти: своя БД SQLite, заметки-заглушки, обработчик событий «как в портале» */
 final class TestNode
@@ -29,6 +32,8 @@ final class TestNode
     public readonly FakeGroups $groups;
     public readonly FakeTasks $tasks;
     public readonly AutocreateLimit $userLimit;
+    public readonly FakeChecklists $checklists;
+    public readonly ChecklistReconciler $checklistReconciler;
     public const TECH_USER_ID = 1;
 
     /** @var list<string> итоги ChangeRecorder на каждое событие */
@@ -54,6 +59,20 @@ final class TestNode
         $handlers->register(new UserHandler($this->users, $this->userLimit));
         $handlers->register(new GroupHandler($this->groups, $refs));
         $handlers->register(new TaskHandler($this->tasks, $refs));
+        $this->checklists = new FakeChecklists();
+        $handlers->register(new ChecklistHandler($this->checklists, $refs, $this->node->owners));
+        $this->checklistReconciler = new ChecklistReconciler($this->node, $this->recorder, $this->checklists, $this->node->owners);
+        // как на портале: событие пункта — быстрый путь, активность задачи — сверка (ловит удаления)
+        $this->checklists->listen(
+            function (string $op, int $id): void {
+                $this->events[] = $this->recorder->onLocalChange(ChecklistHandler::TYPE, $id, 'upsert', $this->tasks->currentUser);
+            },
+            function (int $taskId): void {
+                if (!SyncContext::isApplying()) {
+                    $this->checklistReconciler->reconcile($taskId, $this->tasks->currentUser);
+                }
+            },
+        );
         $this->tasks->listen(function (string $op, int $id): void {
             $this->events[] = $this->recorder->onLocalChange(TaskHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',

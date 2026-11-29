@@ -8,7 +8,12 @@
 //   state — задачи (ссылки логинами/названиями), корзина, тестовые пользователи и группы, реестр, очереди, журналы
 //   limit {"value":N} — лимит автосоздания пользователей
 //   reset — только тестовые стенды: задачи (и корзина), пользователи ts_*, группы «TS *», таблицы модуля
-// Действия выполняются штатным API (CTaskItem, CUser, CSocNetGroup) — события модуля пишут outbox как в UI.
+//   cl_add {"guid":task,"title":..,"parent":"название"|null,"important":bool}  cl_update {"guid":task,"title":..,"fields":{TITLE,IS_COMPLETE,..}}
+//   cl_delete_v2 {"guid":task,"title":..} — как новая карточка: сохранение списка без пункта (события пункта нет)
+//   reconcile — ночная сверка (cli/reconcile.php --full)
+//   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
+// Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
+// CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
 declare(strict_types=1);
 $_SERVER['DOCUMENT_ROOT'] = '/opt/www';
 define('NO_KEEP_STATISTIC', true);
@@ -19,7 +24,9 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\UserTable;
 use Bitrix\Socialnetwork\WorkgroupTable;
 use Bitrix\Tasks\Internals\TaskTable;
+use Dsefremov\Tasksync\Bitrix\ActingUser;
 use Dsefremov\Tasksync\Bitrix\ServiceFactory;
+use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
 
 foreach (['dsefremov.tasksync', 'tasks', 'socialnetwork', 'recyclebin'] as $m) {
@@ -38,6 +45,25 @@ $taskByGuid = static function (array $args) use ($s): int {
     return (int) ($r?->localId ?? exit("guid не найден\n"));
 };
 $out = ['node' => $s->node->nodeId, 'action' => $action];
+$cl = new ChecklistGatewayBitrix();
+$itemByTitle = static function (int $taskId, string $title) use ($cl): int {
+    foreach ($cl->items($taskId) as $id) {
+        if (($cl->get($id)['TITLE'] ?? null) === $title) {
+            return $id;
+        }
+    }
+    exit("нет пункта $title\n");
+};
+$run = static function (\Closure $fn) use ($args, $userId): void {
+    // от имени пользователя, как в браузере: события модуля видят автора, корзина — владельца
+    ActingUser::run($userId((string) ($args['as'] ?? 'admin')), static function () use ($fn): array {
+        $fn();
+        $app = \Bitrix\Main\Application::getInstance();
+        (new \ReflectionMethod($app, 'runBackgroundJobs'))->invoke($app); // отложенные задания (ACTIVITY_DATE) — как в конце хита
+
+        return [];
+    });
+};
 switch ($action) {
     case 'user_add':
         $p = bin2hex(random_bytes(10)) . 'Aa1!';
@@ -61,9 +87,11 @@ switch ($action) {
             $f['PARENT_ID'] = (int) (TaskTable::getList(['select' => ['ID'], 'filter' => ['=TITLE' => $args['parent']]])->fetch()['ID'] ?? 0);
         }
         if (isset($args['deadline'])) {
-            $f['DEADLINE'] = \Bitrix\Main\Type\DateTime::createFromTimestamp((int) strtotime($args['deadline']));
+            $f['DEADLINE'] = gmdate('Y-m-d\TH:i:s+00:00', (int) strtotime($args['deadline']));
         }
-        $out['id'] = CTaskItem::add($f, 1)->getId();
+        $run(static function () use ($gw, $f, &$out): void {
+            $out['id'] = $gw->add($f);
+        });
         $out['guid'] = $s->node->registry->findByLocal('task', (int) $out['id'])?->guid;
         break;
     case 'task_update':
@@ -78,10 +106,37 @@ switch ($action) {
                 $f[$k] = $userId($f[$k]);
             }
         }
-        (new CTaskItem($taskByGuid($args), 1))->update($f);
+        $id = $taskByGuid($args);
+        $run(static fn() => $gw->update($id, $f));
         break;
     case 'task_delete':
-        (new CTaskItem($taskByGuid($args), 1))->delete();
+        $id = $taskByGuid($args);
+        $run(static fn() => $gw->delete($id));
+        break;
+    case 'cl_add':
+        $taskId = $taskByGuid($args);
+        $parent = isset($args['parent']) ? $itemByTitle($taskId, (string) $args['parent']) : 0;
+        $run(static function () use ($cl, $taskId, $parent, $args, &$out): void {
+            $out['id'] = $cl->add($taskId, $parent, ['TITLE' => (string) $args['title'], 'IS_COMPLETE' => false, 'IS_IMPORTANT' => (bool) ($args['important'] ?? false), 'SORT_INDEX' => (int) ($args['sort'] ?? 0)]);
+        });
+        break;
+    case 'cl_update':
+        $taskId = $taskByGuid($args);
+        $item = $itemByTitle($taskId, (string) $args['title']);
+        $run(static fn() => $cl->update($item, (array) $args['fields']));
+        break;
+    case 'cl_delete_v2':
+        $taskId = $taskByGuid($args);
+        $run(static function () use ($taskId, $args, $userId): void {
+            $c = \Bitrix\Tasks\V2\Internal\DI\Container::getInstance();
+            $list = $c->get(\Bitrix\Tasks\V2\Public\Provider\CheckListProvider::class)
+                ->getByEntity(entityId: $taskId, userId: ActingUser::id(), type: \Bitrix\Tasks\V2\Internal\Entity\CheckList\Type::Task)->toArray();
+            $list = array_values(array_filter($list, static fn(array $i): bool => ($i['title'] ?? null) !== $args['title']));
+            $c->get(\Bitrix\Tasks\V2\Internal\Service\CheckList\CheckListService::class)->save($list, $taskId, ActingUser::id());
+        });
+        break;
+    case 'reconcile':
+        $out['reconcile'] = shell_exec('php -f ' . escapeshellarg($_SERVER['DOCUMENT_ROOT'] . '/local/modules/dsefremov.tasksync/cli/reconcile.php') . ' -- --full 2>&1');
         break;
     case 'task_restore':
         $id = (int) ($s->node->registry->findByGuid((string) $args['guid'])?->localId ?? exit("guid не найден\n"));
@@ -106,7 +161,7 @@ switch ($action) {
         foreach (WorkgroupTable::getList(['select' => ['ID'], 'filter' => ['%=NAME' => 'TS %']])->fetchAll() as $g) {
             CSocNetGroup::Delete((int) $g['ID']);
         }
-        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state'] as $t) {
+        foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'owner'] as $t) {
             $s->db->execute('DELETE FROM b_tasksync_' . $t);
         }
         break;
@@ -129,16 +184,24 @@ foreach (TaskTable::getList(['select' => ['ID'], 'order' => ['ID' => 'ASC']])->f
     };
     $tags = $t['TAGS'];
     sort($tags);
-    $out['tasks'][] = ['ID' => (int) $row['ID'], 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
+    $items = [];
+    foreach ($cl->items((int) $row['ID']) as $itemId) {
+        $i = (array) $cl->get($itemId);
+        $items[] = ['TITLE' => $i['TITLE'], 'PARENT' => $i['PARENT_ID'] > 0 ? ($cl->get($i['PARENT_ID'])['TITLE'] ?? null) : null, 'DONE' => $i['IS_COMPLETE'], 'IMPORTANT' => $i['IS_IMPORTANT'], 'GUID' => $guid('checklist_item', $itemId)];
+    }
+    $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
         'PRIORITY' => $t['PRIORITY'], 'DEADLINE' => $t['DEADLINE'], 'CREATED_BY' => $login($t['CREATED_BY']), 'RESPONSIBLE' => $login($t['RESPONSIBLE_ID']),
         'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF']];
 }
 $out['bin'] = array_map(static fn(array $b): int => (int) $b['ENTITY_ID'], \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['select' => ['ENTITY_ID'], 'filter' => ['=ENTITY_TYPE' => 'tasks_task']])->fetchAll());
+// владелец записи корзины (кто удалил): 0 — «<Без имени>» (ADR-018)
+$out['bin_owners'] = array_map(static fn(array $b): array => ['TASK' => (int) $b['ENTITY_ID'], 'OWNER' => $login((int) $b['USER_ID']) ?? '<Без имени>'], \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['select' => ['ENTITY_ID', 'USER_ID'], 'filter' => ['=ENTITY_TYPE' => 'tasks_task']])->fetchAll());
 $out['users'] = array_map(static fn(array $u): array => $u + ['GUID' => $guid('user', (int) $u['ID'])], UserTable::getList(['select' => ['ID', 'LOGIN', 'EMAIL', 'XML_ID', 'ACTIVE', 'UF_DEPARTMENT'], 'filter' => ['=EXTERNAL_AUTH_ID' => null], 'order' => ['ID' => 'ASC']])->fetchAll());
 $out['groups'] = array_map(static fn(array $g): array => $g + ['GUID' => $guid('group', (int) $g['ID'])], WorkgroupTable::getList(['select' => ['ID', 'NAME', 'OWNER_ID', 'DESCRIPTION'], 'order' => ['ID' => 'ASC']])->fetchAll());
 $out['outbox'] = $db->fetchAll('SELECT ID, SEQ, ENTITY_TYPE, OP, STATUS, ATTEMPTS, LAST_ERROR FROM b_tasksync_outbox ORDER BY ID');
 $out['inbox'] = $db->fetchAll('SELECT SEQ, ENTITY_TYPE, STATUS, RESULT FROM b_tasksync_inbox ORDER BY ID');
 $out['conflicts'] = $db->fetchAll('SELECT ENTITY_TYPE, FIELD, RULE_CODE, LOSER_VALUE FROM b_tasksync_conflict_log ORDER BY ID');
-$out['signals'] = $db->fetchAll('SELECT CODE, MESSAGE FROM b_tasksync_signal ORDER BY ID');
+$out['signals'] = $db->fetchAll('SELECT CODE, LEVEL, MESSAGE FROM b_tasksync_signal ORDER BY ID');
+$out['aliases'] = $db->fetchAll('SELECT LOWER(HEX(ALIAS_GUID)) AS ALIAS, LOWER(HEX(GUID)) AS GUID FROM b_tasksync_guid_alias');
 $out['registry'] = $db->fetchAll("SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE FROM b_tasksync_guid ORDER BY ID");
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";

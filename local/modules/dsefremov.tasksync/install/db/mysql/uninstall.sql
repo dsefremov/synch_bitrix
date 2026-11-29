@@ -1,4 +1,5 @@
 DROP TABLE IF EXISTS b_tasksync_set_state;
+DROP TABLE IF EXISTS b_tasksync_owner;
 DROP TABLE IF EXISTS b_tasksync_dirty;
 DROP TABLE IF EXISTS b_tasksync_signal;
 DROP TABLE IF EXISTS b_tasksync_cursor;

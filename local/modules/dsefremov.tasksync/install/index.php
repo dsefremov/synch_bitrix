@@ -94,6 +94,9 @@ class dsefremov_tasksync extends CModule
         ['tasks', 'OnTaskDelete', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskDelete'],
         // восстановление из корзины и активность (чек-листы, чат) приходят только ORM-событием (см. TaskEvents)
         ['tasks', '\\Bitrix\\Tasks\\Internals\\Task::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onOrmAfterUpdate'],
+        // чек-листы (#23): быстрый путь; удаления — сверкой по ACTIVITY_DATE (TaskEvents) и ночью
+        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterAdd'],
+        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterUpdate'],
         // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
         ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];

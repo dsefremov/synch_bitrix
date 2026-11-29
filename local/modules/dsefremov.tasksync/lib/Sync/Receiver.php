@@ -12,6 +12,7 @@ use Dsefremov\Tasksync\Conflict\SqlConflictLog;
 use Dsefremov\Tasksync\Entity\DependencyUnavailableException;
 use Dsefremov\Tasksync\Entity\EntityHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
+use Dsefremov\Tasksync\Entity\OwnerDeletedException;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
 use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
 use Dsefremov\Tasksync\Envelope\Envelope;
@@ -131,6 +132,19 @@ final class Receiver
 
                 return $outcome;
             });
+        } catch (OwnerDeletedException $ex) {
+            // удаление владельца побеждает (ADR-003): правка дочерней сущности — в журнал, конверт закрыт
+            $outcome = ['status' => SqlInbox::SKIPPED, 'action' => 'ignored_deleted', 'reason' => $ex->getMessage()];
+            $this->node->db->transaction(function () use ($e, $ex, $now): void {
+                foreach ($e->fields as $name => $f) {
+                    $this->node->conflicts->record($e->guid, $e->entityType, $name, SqlConflictLog::RULE_DELETE_WINS, $e->hlc, $f['hlc'], $f['v']);
+                }
+                $this->node->inbox->record($e, SqlInbox::SKIPPED, ['action' => 'ignored_deleted', 'reason' => $ex->getMessage()], [], $now);
+                $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
+                $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
+            });
+
+            return $base + $outcome;
         } catch (DependencyUnavailableException $ex) {
             // зависимость сейчас не создать (лимит…): отправитель подождёт без расхода попыток (ADR-019)
             $first = $seen === null || $seen['status'] !== SqlInbox::WAITING_DEP;

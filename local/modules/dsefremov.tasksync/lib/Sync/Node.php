@@ -17,6 +17,7 @@ use Dsefremov\Tasksync\Queue\SqlOutbox;
 use Dsefremov\Tasksync\Registry\GuidRegistry;
 use Dsefremov\Tasksync\Registry\SqlGuidRegistry;
 use Dsefremov\Tasksync\State\SqlCursorStore;
+use Dsefremov\Tasksync\State\SqlOwnerStore;
 use Dsefremov\Tasksync\State\SqlSetStore;
 use Dsefremov\Tasksync\State\SqlStateStore;
 
@@ -35,6 +36,7 @@ final class Node
     public readonly HlcClock $clock;
     public readonly SqlSignalLog $signalLog;
     public readonly SqlDirtyList $dirty;
+    public readonly SqlOwnerStore $owners;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
@@ -58,6 +60,7 @@ final class Node
         $this->registry = new SqlGuidRegistry($db);
         $this->state = new SqlStateStore($db);
         $this->sets = new SqlSetStore($db);
+        $this->owners = new SqlOwnerStore($db);
         $this->cursors = new SqlCursorStore($db);
         $this->outbox = new SqlOutbox($db);
         $this->inbox = new SqlInbox($db);

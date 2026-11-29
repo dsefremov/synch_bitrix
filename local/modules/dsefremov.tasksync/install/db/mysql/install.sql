@@ -162,3 +162,12 @@ CREATE TABLE IF NOT EXISTS b_tasksync_set_state (
     BASE_HLC VARCHAR(64) NULL,
     PRIMARY KEY (GUID, FIELD, ELEM_HASH)
 );
+
+-- Владелец дочерней сущности (пункт чек-листа, сообщение, файл → задача): сверка удалений без событий (ADR-001)
+CREATE TABLE IF NOT EXISTS b_tasksync_owner (
+    ENTITY_TYPE VARCHAR(32) NOT NULL,
+    LOCAL_ID BIGINT UNSIGNED NOT NULL,
+    OWNER_ID BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (ENTITY_TYPE, LOCAL_ID),
+    KEY ix_tasksync_owner (ENTITY_TYPE, OWNER_ID)
+);

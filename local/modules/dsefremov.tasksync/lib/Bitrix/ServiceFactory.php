@@ -8,11 +8,14 @@ use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
+use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
 use Dsefremov\Tasksync\Bitrix\Tasks\GroupGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\UserGatewayBitrix;
 use Dsefremov\Tasksync\Clock\SystemTimeSource;
 use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
+use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
@@ -44,6 +47,8 @@ final class ServiceFactory
     public readonly Node $node;
     public readonly ChangeRecorder $recorder;
     public ?NoteStore $stubNotes = null;
+    /** сверка чек-листов (#23): по активности задачи и ночью; null — задачи не синхронизируются */
+    public ?ChecklistReconciler $checklists = null;
 
     private function __construct()
     {
@@ -71,8 +76,13 @@ final class ServiceFactory
             $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit, $this->node->bumpDepsEpoch(...))));
             $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
             $this->handlers->register(new TaskHandler(new ClassicTaskGateway(), $refs));
+            $checklistGateway = new ChecklistGatewayBitrix();
+            $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners));
         }
         $this->recorder = new ChangeRecorder($this->node);
+        if (isset($checklistGateway)) {
+            $this->checklists = new ChecklistReconciler($this->node, $this->recorder, $checklistGateway, $this->node->owners);
+        }
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',
