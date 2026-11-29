@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS b_tasksync_reminder_set;
 DROP TABLE IF EXISTS b_tasksync_initial_run;
 DROP TABLE IF EXISTS b_tasksync_match_candidate;
 DROP TABLE IF EXISTS b_tasksync_stamp_progress;

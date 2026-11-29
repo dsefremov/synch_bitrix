@@ -43,6 +43,7 @@ final class Agent
             );
             $worker->helloIfDue();
             $s->checklistWatch?->tick(); // удаления пунктов без события (ADR-031)
+            $s->reminderWatch?->tick(); // правка и удаление напоминаний без событий (ADR-034)
             for ($i = 0; $i < 20; ++$i) { // до 20 пачек за запуск агента
                 $stats = $worker->runOnce();
                 if ($stats['sent'] + $stats['failed'] === 0) {

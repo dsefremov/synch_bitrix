@@ -62,7 +62,10 @@ final class Pair
     public function sync(int $rounds = 5): void
     {
         for ($i = 0; $i < $rounds; ++$i) {
+            // как cli/worker.php: наблюдение за напоминаниями (ADR-034) — до отправки, в этот же проход
+            $this->a->reminderWatch->tick();
             $a = $this->workerA->runOnce();
+            $this->b->reminderWatch->tick();
             $b = $this->workerB->runOnce();
             if ($a['sent'] + $a['retry'] + $a['failed'] + $a['files'] + $b['sent'] + $b['retry'] + $b['failed'] + $b['files'] === 0) {
                 return;

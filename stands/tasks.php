@@ -24,6 +24,21 @@
 //   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
 //   acting_probe — 14 смен пользователя ActingUser::run без сессии (как приём от пира): обработчики
 //                  onRegenerateSessionId не растут, пользователь процесса восстановлен (регрессия: зависание приёма)
+//   group_add {"visible":bool,"opened":bool,"members":{"login":"E"|"K"}} — видимость, открытость и участники (ADR-033)
+//   group_update {"name":..,"fields":{"VISIBLE":bool,"OPENED":bool,"DESCRIPTION":..}} — как настройки группы (OnSocNetGroupUpdate)
+//   group_member {"name":..,"login":..,"role":"E"|"K"|null} — добавить, сменить роль, исключить (OnSocNetUserToGroup*)
+//   access {"guid":..,"login":..} — видит ли пользователь задачу: право чтения (TaskAccessController) и список CTasks от его имени
+//   rem_add {"guid":..,"login":..,"item":{remindBy,remindVia,recipient,nextRemindTs|"in":секунд,before,rrule}} — напоминание
+//          пользователя, как карточка задачи (AddReminderCommand, событие OnTaskReminderAdd)
+//   rem_update {"guid":..,"login":..,"index":N,"item":{..}} / rem_delete {"guid":..,"login":..,"index":N} — как карточка
+//          (UpdateReminderCommand / DeleteReminderCommand: событий нет, ADR-034); index — по порядку ID
+//   im_since {"since":ID} — сообщения im после ID: колокольчик (кому, от кого, событие, текст) и чаты задач (задача, автор,
+//          системное ли, метка модуля); "max_id" — последний ID (метка для следующего шага)
+//   counters {"logins":[..]} — счётчики задач пользователей (b_tasks_scorer: просроченные и прочие ненулевые)
+//   agents_expired — агенты просрочки ядра (Counter\Agent::expired/expiredSoon) по GUID задач
+//   outbox_replay {"guid":..} — только стенды: последнюю отправленную запись GUID снова в pending (повтор того же конверта)
+//   user_add {"admin":true} — в группе администраторов (может править любую задачу)
+//   user_add: пароль из STUB_SECRET (окружение, см. tasks.sh), иначе случайный
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -58,6 +73,18 @@ $taskByGuid = static function (array $args) use ($s): int {
     return (int) ($r?->localId ?? exit("guid не найден\n"));
 };
 $out = ['node' => $s->node->nodeId, 'action' => $action];
+// участник группы как в интерфейсе: штатные CSocNetUserToGroup::Add/Update/Delete (события OnSocNetUserToGroup*)
+$groupMember = static function (int $gid, int $uid, ?string $role): void {
+    $rel = \Bitrix\Socialnetwork\UserToGroupTable::getList(['select' => ['ID', 'ROLE'], 'filter' => ['=GROUP_ID' => $gid, '=USER_ID' => $uid]])->fetch();
+    $now = \Bitrix\Main\Application::getConnection()->getSqlHelper()->getCurrentDateTimeFunction();
+    $ok = match (true) {
+        $role === null => !$rel || CSocNetUserToGroup::Delete((int) $rel['ID']),
+        !$rel => (bool) CSocNetUserToGroup::Add(['USER_ID' => $uid, 'GROUP_ID' => $gid, 'ROLE' => $role, 'INITIATED_BY_TYPE' => SONET_INITIATED_BY_GROUP,
+            'INITIATED_BY_USER_ID' => 1, '=DATE_CREATE' => $now, '=DATE_UPDATE' => $now]),
+        default => $rel['ROLE'] === $role || CSocNetUserToGroup::Update((int) $rel['ID'], ['ROLE' => $role, '=DATE_UPDATE' => $now]),
+    };
+    $ok || exit('участник группы: ' . ($GLOBALS['APPLICATION']->GetException()?->GetString() ?? '') . "\n");
+};
 $cl = new ChecklistGatewayBitrix();
 $itemByTitle = static function (int $taskId, string $title) use ($cl): int {
     foreach ($cl->items($taskId) as $id) {
@@ -119,7 +146,7 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
 $forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
     $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
-    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run', 'reminder_set'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
@@ -138,17 +165,111 @@ if ($action === 'acting_probe') {
 }
 switch ($action) {
     case 'user_add':
-        $p = bin2hex(random_bytes(10)) . 'Aa1!';
+        $p = (string) getenv('STUB_SECRET') !== '' ? (string) getenv('STUB_SECRET') : bin2hex(random_bytes(10)) . 'Aa1!';
         $u = new CUser();
         $out['id'] = (int) $u->Add(['LOGIN' => $args['login'], 'EMAIL' => $args['email'] ?? '', 'XML_ID' => $args['xml_id'] ?? '', 'NAME' => $args['name'] ?? ucfirst((string) $args['login']),
             'LAST_NAME' => $args['last_name'] ?? 'Тестов', 'ACTIVE' => ($args['active'] ?? true) ? 'Y' : 'N', 'PASSWORD' => $p, 'CONFIRM_PASSWORD' => $p,
             // сотрудник (подразделение), как на портале: im 26.1500 не пускает экстранет-пользователя без подразделения в чат задачи
-            'UF_DEPARTMENT' => [(int) ($args['department'] ?? 1)]]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
+            'UF_DEPARTMENT' => [(int) ($args['department'] ?? 1)],
+            // "employee":true — в группе «Сотрудники» сайта, как приглашённый через интерфейс: может войти и открыть /company/
+            'GROUP_ID' => ($args['admin'] ?? false) ? [1] : (($args['employee'] ?? false) ? [(int) (\Bitrix\Main\GroupTable::getList(['select' => ['ID'], 'filter' => ['=STRING_ID' => 'EMPLOYEES_' . CSite::GetDefSite()]])->fetch()['ID'] ?? 0)] : [])]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
         break;
     case 'group_add':
         $subject = CSocNetGroupSubject::GetList(['SORT' => 'ASC'], [], false, false, ['ID'])->Fetch();
         $out['id'] = (int) CSocNetGroup::CreateGroup($userId($args['owner'] ?? 'admin'), ['SITE_ID' => CSite::GetDefSite(), 'NAME' => $args['name'], 'DESCRIPTION' => $args['description'] ?? '',
-            'VISIBLE' => 'Y', 'OPENED' => 'N', 'SUBJECT_ID' => (int) $subject['ID'], 'INITIATE_PERMS' => 'E', 'SPAM_PERMS' => 'K']);
+            'VISIBLE' => ($args['visible'] ?? true) ? 'Y' : 'N', 'OPENED' => ($args['opened'] ?? false) ? 'Y' : 'N', 'SUBJECT_ID' => (int) $subject['ID'], 'INITIATE_PERMS' => 'E', 'SPAM_PERMS' => 'K']);
+        foreach ($args['members'] ?? [] as $l => $role) {
+            $groupMember($out['id'], $userId((string) $l), (string) $role);
+        }
+        break;
+    case 'group_update':
+        $gid = $groupId((string) $args['name']);
+        $data = [];
+        foreach ($args['fields'] ?? [] as $k => $v) {
+            $data[$k] = \is_bool($v) ? ($v ? 'Y' : 'N') : $v;
+        }
+        $run(static function () use ($gid, $data): void {
+            CSocNetGroup::Update($gid, $data) || exit('CSocNetGroup::Update: ' . ($GLOBALS['APPLICATION']->GetException()?->GetString() ?? '') . "\n");
+        });
+        break;
+    case 'group_member':
+        $gid = $groupId((string) $args['name']);
+        $uid = $userId((string) $args['login']);
+        $role = $args['role'] ?? null;
+        $run(static function () use ($groupMember, $gid, $uid, $role): void {
+            $groupMember($gid, $uid, $role === null ? null : (string) $role);
+        });
+        break;
+    case 'rem_add':
+    case 'rem_update':
+    case 'rem_delete':
+        $id = $taskByGuid($args);
+        $uid = $userId((string) $args['login']);
+        $item = (array) ($args['item'] ?? []);
+        if (isset($item['in'])) {
+            $item['nextRemindTs'] = time() + (int) $item['in'];
+            unset($item['in']);
+        }
+        $existing = iterator_to_array(\Bitrix\Tasks\V2\Internal\DI\Container::getInstance()->get(\Bitrix\Tasks\V2\Internal\Repository\ReminderReadRepositoryInterface::class)->getByTaskId($id, $uid), false);
+        usort($existing, static fn($a, $b): int => $a->id <=> $b->id);
+        $run(static function () use ($action, $id, $uid, $item, $existing, $args, &$out): void {
+            $target = $existing[(int) ($args['index'] ?? 0)] ?? null;
+            $result = match ($action) {
+                'rem_add' => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\AddReminderCommand(\Bitrix\Tasks\V2\Internal\Entity\Task\Reminder::mapFromArray($item + ['userId' => $uid, 'taskId' => $id])))->run(),
+                'rem_update' => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\UpdateReminderCommand(\Bitrix\Tasks\V2\Internal\Entity\Task\Reminder::mapFromArray($item + ['id' => $target?->id ?? exit("нет напоминания\n"), 'userId' => $uid, 'taskId' => $id])))->run(),
+                default => (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\DeleteReminderCommand($target?->id ?? exit("нет напоминания\n")))->run(),
+            };
+            $out['ok'] = $result->isSuccess();
+            $out['errors'] = $result->getErrorMessages();
+        });
+        break;
+    case 'im_since':
+        $c = \Bitrix\Main\Application::getConnection();
+        $since = (int) ($args['since'] ?? 0);
+        $out['max_id'] = (int) ($c->query('SELECT MAX(ID) AS M FROM b_im_message')->fetch()['M'] ?? 0);
+        $out['bell'] = [];
+        $out['chat'] = [];
+        foreach ($c->query('SELECT m.ID, m.AUTHOR_ID, m.NOTIFY_MODULE, m.NOTIFY_EVENT, m.NOTIFY_TAG, m.MESSAGE, ch.TYPE AS CT, ch.AUTHOR_ID AS OWNER, ch.ENTITY_TYPE, ch.ENTITY_ID,'
+            . " (SELECT PARAM_VALUE FROM b_im_message_param WHERE MESSAGE_ID = m.ID AND PARAM_NAME = 'TASKSYNC_GUID' LIMIT 1) AS MARKER"
+            . ' FROM b_im_message m JOIN b_im_chat ch ON ch.ID = m.CHAT_ID WHERE m.ID > ' . $since . ' ORDER BY m.ID')->fetchAll() as $m) {
+            $text = mb_substr(trim(preg_replace('/\s+/u', ' ', strip_tags((string) $m['MESSAGE']))), 0, 160);
+            if ($m['CT'] === 'S') {
+                $out['bell'][] = ['ID' => (int) $m['ID'], 'TO' => $login((int) $m['OWNER']), 'FROM' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'MODULE' => $m['NOTIFY_MODULE'], 'EVENT' => $m['NOTIFY_EVENT'], 'TAG' => $m['NOTIFY_TAG'], 'TEXT' => $text];
+            } elseif ($m['ENTITY_TYPE'] === 'TASKS_TASK') {
+                $out['chat'][] = ['ID' => (int) $m['ID'], 'TASK' => $s->node->registry->findByLocal('task', (int) $m['ENTITY_ID'])?->guid, 'AUTHOR' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'SYNCED' => $m['MARKER'] !== null, 'TEXT' => $text];
+            }
+        }
+        break;
+    case 'counters':
+        $out['counters'] = [];
+        foreach ((array) ($args['logins'] ?? []) as $l) {
+            $rows = \Bitrix\Main\Application::getConnection()->query('SELECT TYPE, SUM(VALUE) AS V FROM b_tasks_scorer WHERE USER_ID = ' . $userId((string) $l) . " AND VALUE > 0 AND TYPE NOT LIKE 'flag%' GROUP BY TYPE ORDER BY TYPE")->fetchAll();
+            $out['counters'][$l] = array_column($rows, 'V', 'TYPE');
+        }
+        break;
+    case 'agents_expired':
+        $out['agents'] = [];
+        foreach (\Bitrix\Main\Application::getConnection()->query("SELECT NAME FROM b_agent WHERE MODULE_ID = 'tasks' AND NAME LIKE '%Counter%Agent::expired%'")->fetchAll() as $a) {
+            if (preg_match('/::(expired|expiredSoon)\((\d+)\);/', (string) $a['NAME'], $m) && ($g = $s->node->registry->findByLocal('task', (int) $m[2])?->guid) !== null) {
+                $out['agents'][$g] = $m[1];
+            }
+        }
+        break;
+    case 'outbox_replay':
+        $g = (string) ($args['guid'] ?? '');
+        $row = $s->db->fetchOne("SELECT ID FROM b_tasksync_outbox WHERE GUID = UNHEX(?) AND STATUS = 'sent' ORDER BY ID DESC LIMIT 1", [str_replace('-', '', $g)]);
+        $row !== null || exit("нет отправленной записи\n");
+        $s->db->execute("UPDATE b_tasksync_outbox SET STATUS = 'pending', ATTEMPTS = 0, NEXT_ATTEMPT_AT = 0 WHERE ID = ?", [(int) $row['ID']]);
+        $out['replay'] = (int) $row['ID'];
+        break;
+    case 'access':
+        $id = $taskByGuid($args);
+        $uid = $userId((string) $args['login']);
+        $out['access'] = [
+            'read' => \Bitrix\Tasks\Access\TaskAccessController::can($uid, \Bitrix\Tasks\Access\ActionDictionary::ACTION_TASK_READ, $id),
+            'list' => (bool) CTasks::GetList([], ['ID' => $id, 'CHECK_PERMISSIONS' => 'Y'], ['ID'], ['USER_ID' => $uid])->Fetch(),
+            'member_of_group' => ($g = (int) (TaskTable::getById($id)->fetch()['GROUP_ID'] ?? 0)) > 0 && \in_array(CSocNetUserToGroup::GetUserRole($uid, $g), [SONET_ROLES_OWNER, SONET_ROLES_MODERATOR, SONET_ROLES_USER], true),
+        ];
         break;
     case 'task_add':
         $f = ['TITLE' => $args['title'], 'DESCRIPTION' => $args['description'] ?? '', 'CREATED_BY' => $userId($args['created_by'] ?? 'admin'),
@@ -422,15 +543,31 @@ foreach (TaskTable::getList(['select' => ['ID'], 'order' => ['ID' => 'ASC']])->f
         'MARKER' => $m['MARKER'], 'DATE' => gmdate('Y-m-d\\TH:i:s\\Z', (int) $m['TS']), 'GUID' => $guid('chat_message', (int) $m['ID']),
         'FILES' => array_map(static fn(array $p): array => $fileInfo((int) $p['PARAM_VALUE']) + ['GUID' => $guid('file', (int) $p['PARAM_VALUE'])],
             \Bitrix\Main\Application::getConnection()->query("SELECT PARAM_VALUE FROM b_im_message_param WHERE PARAM_NAME = 'FILE_ID' AND MESSAGE_ID = " . (int) $m['ID'])->fetchAll())], $messages((int) $row['ID']));
+    // напоминания пар (ADR-034): нормальная форма модуля и сырое время ядра
+    $rem = [];
+    foreach (\Bitrix\Tasks\Internals\Task\ReminderTable::getList(['select' => ['USER_ID', 'REMIND_DATE', 'TYPE'], 'filter' => ['=TASK_ID' => (int) $row['ID']], 'order' => ['ID' => 'ASC']])->fetchAll() as $r) {
+        $l = (string) $login((int) $r['USER_ID']);
+        $rem[$l] ??= ['ITEMS' => (new \Dsefremov\Tasksync\Bitrix\Tasks\ReminderGatewayBitrix())->items((int) $row['ID'], (int) $r['USER_ID']), 'AT' => []];
+        $rem[$l]['AT'][] = $r['REMIND_DATE'] instanceof \Bitrix\Main\Type\DateTime ? $r['REMIND_DATE']->getTimestamp() : null;
+    }
+    ksort($rem);
     $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'CHAT' => $chat, 'FILES' => array_map(static fn(int $id): array => $fileInfo($id) + ['GUID' => $guid('file', $id)], $t['FILES'] ?? []), 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
         'PRIORITY' => $t['PRIORITY'], 'DEADLINE' => $t['DEADLINE'], 'CREATED_BY' => $login($t['CREATED_BY']), 'RESPONSIBLE' => $login($t['RESPONSIBLE_ID']),
-        'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF']];
+        'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF'], 'REMINDERS' => $rem];
 }
 $out['bin'] = array_map(static fn(array $b): int => (int) $b['ENTITY_ID'], \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['select' => ['ENTITY_ID'], 'filter' => ['=ENTITY_TYPE' => 'tasks_task']])->fetchAll());
 // владелец записи корзины (кто удалил): 0 — «<Без имени>» (ADR-018)
 $out['bin_owners'] = array_map(static fn(array $b): array => ['TASK' => (int) $b['ENTITY_ID'], 'OWNER' => $login((int) $b['USER_ID']) ?? '<Без имени>'], \Bitrix\Recyclebin\Internals\Models\RecyclebinTable::getList(['select' => ['ENTITY_ID', 'USER_ID'], 'filter' => ['=ENTITY_TYPE' => 'tasks_task']])->fetchAll());
 $out['users'] = array_map(static fn(array $u): array => $u + ['GUID' => $guid('user', (int) $u['ID'])], UserTable::getList(['select' => ['ID', 'LOGIN', 'EMAIL', 'XML_ID', 'ACTIVE', 'UF_DEPARTMENT'], 'filter' => ['=EXTERNAL_AUTH_ID' => null], 'order' => ['ID' => 'ASC']])->fetchAll());
-$out['groups'] = array_map(static fn(array $g): array => $g + ['GUID' => $guid('group', (int) $g['ID'])], WorkgroupTable::getList(['select' => ['ID', 'NAME', 'OWNER_ID', 'DESCRIPTION'], 'order' => ['ID' => 'ASC']])->fetchAll());
+$out['groups'] = array_map(static function (array $g) use ($guid, $login): array {
+    $m = [];
+    foreach (\Bitrix\Socialnetwork\UserToGroupTable::getList(['select' => ['USER_ID', 'ROLE'], 'filter' => ['=GROUP_ID' => (int) $g['ID']]])->fetchAll() as $r) {
+        $m[(string) $login((int) $r['USER_ID'])] = $r['ROLE'];
+    }
+    ksort($m);
+
+    return $g + ['OWNER' => $login((int) $g['OWNER_ID']), 'MEMBERS' => $m, 'GUID' => $guid('group', (int) $g['ID'])];
+}, WorkgroupTable::getList(['select' => ['ID', 'NAME', 'OWNER_ID', 'DESCRIPTION', 'VISIBLE', 'OPENED'], 'order' => ['ID' => 'ASC']])->fetchAll());
 $out['outbox'] = $db->fetchAll('SELECT ID, SEQ, ENTITY_TYPE, OP, STATUS, ATTEMPTS, LAST_ERROR FROM b_tasksync_outbox ORDER BY ID');
 $out['inbox'] = $db->fetchAll('SELECT SEQ, ENTITY_TYPE, STATUS, RESULT FROM b_tasksync_inbox ORDER BY ID');
 $out['conflicts'] = $db->fetchAll('SELECT ENTITY_TYPE, FIELD, RULE_CODE, LOSER_VALUE FROM b_tasksync_conflict_log ORDER BY ID');

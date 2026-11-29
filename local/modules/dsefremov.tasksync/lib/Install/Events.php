@@ -36,6 +36,11 @@ final class Events
         ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAdd'],
         ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectDelete'],
         ['disk', '\\Bitrix\\Disk\\Internals\\AttachedObject::OnAfterDelete', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAttachedObjectAfterDelete'],
+        // рабочие группы (ADR-033): поля и участники групп, известных модулю
+        ['socialnetwork', 'OnSocNetGroupUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\GroupEvents::class, 'onGroupUpdate'],
+        ['socialnetwork', 'OnSocNetUserToGroupAdd', \Dsefremov\Tasksync\Bitrix\Tasks\GroupEvents::class, 'onUserToGroupAdd'],
+        ['socialnetwork', 'OnSocNetUserToGroupUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\GroupEvents::class, 'onUserToGroupUpdate'],
+        ['socialnetwork', 'OnSocNetUserToGroupDelete', \Dsefremov\Tasksync\Bitrix\Tasks\GroupEvents::class, 'onUserToGroupDelete'],
         // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
         ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];

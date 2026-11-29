@@ -16,6 +16,7 @@ use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\OwnerDeletedException;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
+use Dsefremov\Tasksync\Entity\PreservedOnMatch;
 use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
@@ -549,6 +550,16 @@ final class Receiver
                 }
             } elseif ($localVersion !== null && $hlc->compare($localVersion->hlc) > 0) {
                 $newVersions[$name] = $remote; // то же значение — сходимся к большей метке
+            }
+        }
+        if ($matched && $handler instanceof PreservedOnMatch) {
+            // найденная по правилам сущность при первой встрече не меняется; множества — объединением (ADR-033)
+            $toApply = array_intersect_key($toApply, array_flip($setFields));
+            foreach ($newVersions as $name => $version) {
+                if (!\in_array($name, $setFields, true) && $local !== null && \array_key_exists($name, $local)) {
+                    // своё значение — известная версия: без правки здесь оно не уйдёт пиру и не затрёт его
+                    $newVersions[$name] = FieldVersion::of($local[$name], $version->hlc);
+                }
             }
         }
         $action = 'none';

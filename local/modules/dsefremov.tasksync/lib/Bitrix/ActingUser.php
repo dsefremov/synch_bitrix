@@ -62,6 +62,12 @@ final class ActingUser
         if ($USER->Authorize($target, false, false) !== true && $target !== self::techUserId()) {
             $USER->Authorize(self::techUserId(), false, false);
         }
+        // коды доступа (b_user_access) у только что созданного пользователя (автосоздание, ADR-008) ещё не посчитаны —
+        // без них задачи отказывают в правах («Недостаточно прав для создания задачи») и шлюз уходит на технического
+        // пользователя: колокольчики и история — от admin (приёмка #33–34). Пересчёт — только если нужен (CAccess)
+        if (class_exists(\CAccess::class)) {
+            (new \CAccess())->UpdateCodes(['USER_ID' => self::current()]);
+        }
         try {
             return $apply();
         } finally {

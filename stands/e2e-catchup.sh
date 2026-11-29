@@ -153,7 +153,14 @@ rounds 2
 ok "$A: правка B доехала" $A "any(x['TITLE']=='TS: B-правка после пересинхронизации' for x in $TS)"
 for s in $A $B; do
     OUT=$(cli $s resync status 2>&1 || true); echo "$OUT"
-    if grep -q 'ВНИМАНИЕ: метка эпохи' <<<"$OUT" && grep -q '"warnings"' <<<"$OUT"; then echo "OK: $s: status предупреждает, что метка по умолчанию — под DOCUMENT_ROOT (в бэкапе)"; else echo "FAIL: $s: нет предупреждения о метке"; FAILS=$((FAILS+1)); fi
+    # стенд может держать epoch_marker_path вне DOCUMENT_ROOT (опция после приёмки) — тогда предупреждения быть не должно;
+    # опцию здесь не меняем: смена пути метки = смена эпохи для пары
+    MP=$(sed -n 's/^ *"epoch_marker_path": "\(.*\)",\{0,1\}$/\1/p' <<<"$OUT" | sed 's#\\/#/#g')
+    if [[ "$MP" == /opt/www/* || -z "$MP" ]]; then
+        if grep -q 'ВНИМАНИЕ: метка эпохи' <<<"$OUT" && grep -q '"warnings"' <<<"$OUT"; then echo "OK: $s: status предупреждает, что метка по умолчанию — под DOCUMENT_ROOT (в бэкапе)"; else echo "FAIL: $s: нет предупреждения о метке"; FAILS=$((FAILS+1)); fi
+    else
+        if grep -q '"warnings": \[\]' <<<"$OUT" && ! grep -q 'ВНИМАНИЕ: метка эпохи' <<<"$OUT"; then echo "OK: $s: метка вне DOCUMENT_ROOT ($MP) — предупреждения нет"; else echo "FAIL: $s: метка вне DOCUMENT_ROOT ($MP), а предупреждение есть"; FAILS=$((FAILS+1)); fi
+    fi
 done
 
 echo

@@ -57,6 +57,8 @@ final class ServiceFactory
     /** сверка чек-листов (#23): по активности задачи и ночью; null — задачи не синхронизируются */
     public ?ChecklistReconciler $checklists = null;
     public ?\Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch $checklistWatch = null;
+    /** напоминания пользователей в задачах (ADR-034): правка и удаление без событий — отпечатки на каждом проходе */
+    public ?\Dsefremov\Tasksync\Entity\Reminder\ReminderWatch $reminderWatch = null;
 
     private function __construct()
     {
@@ -110,6 +112,11 @@ final class ServiceFactory
                     $this->node->signal(SqlSignalLog::CHAT_FILE_COPY, $line); // уровень info; в журнал портала — через signalSink
                 }), $taskGateway, $refs, $this->node->owners, (new \Dsefremov\Tasksync\Sync\AttachmentStates($this->node))(...), $this->node->signal(...)));
             }
+            if (\Dsefremov\Tasksync\Bitrix\Tasks\ReminderGatewayBitrix::isAvailable()) {
+                $reminderGateway = new \Dsefremov\Tasksync\Bitrix\Tasks\ReminderGatewayBitrix();
+                $reminderSets = new \Dsefremov\Tasksync\State\SqlReminderSets($this->db);
+                $this->handlers->register(new \Dsefremov\Tasksync\Entity\Reminder\ReminderHandler($reminderGateway, $reminderSets, $refs));
+            }
             $checklistGateway = new ChecklistGatewayBitrix();
             $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners, function (string $key, string $message): void {
                 $this->node->signalOnce($key, ChecklistHandler::SIGNAL_PARENT_CHANGED, $message);
@@ -131,6 +138,9 @@ final class ServiceFactory
 
                 return $out;
             });
+        }
+        if (isset($reminderGateway, $reminderSets)) {
+            $this->reminderWatch = new \Dsefremov\Tasksync\Entity\Reminder\ReminderWatch($this->node, $this->recorder, $reminderGateway, $reminderSets);
         }
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {

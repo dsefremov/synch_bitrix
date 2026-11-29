@@ -54,6 +54,11 @@ try {
         } catch (\Throwable $e) {
             echo 'checklist watch: ', $e->getMessage(), "\n";
         }
+        try {
+            $s->reminderWatch?->tick(); // правка и удаление напоминаний без событий (ADR-034)
+        } catch (\Throwable $e) {
+            echo 'reminder watch: ', $e->getMessage(), "\n";
+        }
         $stats = $worker->runOnce();
         Dsefremov\Tasksync\Sync\Heartbeat::beatCron($s->node);
         $worker->helloIfDue();
