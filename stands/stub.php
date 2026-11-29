@@ -69,6 +69,7 @@ switch ($action) {
         foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'cursor', 'signal', 'dirty', 'set_state', 'stub_note'] as $t) {
             $s->db->execute('DELETE FROM b_tasksync_' . $t);
         }
+        $s->node->epochMarker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
         break;
     case 'replay': // имитация потерянного ответа: отправленный конверт снова в очередь (тот же event_id)
         $s->db->execute('UPDATE b_tasksync_outbox SET STATUS = ?, NEXT_ATTEMPT_AT = 0 WHERE SEQ = ?', ['pending', (int) ($args['seq'] ?? 0)]);

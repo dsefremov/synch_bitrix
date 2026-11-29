@@ -129,6 +129,10 @@ final class Receiver
                 $waiting = $outcome['waiting_for'] ?? [];
                 $status = \is_string($outcome['status'] ?? null) ? $outcome['status'] : SqlInbox::FAILED;
                 $this->node->inbox->record($e, $status, array_diff_key($outcome, ['status' => 1, 'waiting_for' => 1]), $waiting, $now);
+                if (\in_array($status, [SqlInbox::APPLIED, SqlInbox::SKIPPED, SqlInbox::CONFLICT], true)) {
+                    // сущность пришла после gap — дозагрузка состоялась, из списка сверки её можно снять (#28)
+                    $this->node->dirty->removeIfReason($e->guid, SqlDirtyList::REASON_GAP);
+                }
                 $cursor = Node::cursor('applied_seq', $this->node->peerNodeId);
                 $this->node->cursors->advance($cursor, $this->node->inbox->contiguousApplied($e->originNode, $this->node->cursors->get($cursor)));
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Install;
 
 use Dsefremov\Tasksync\Db\Db;
+use Dsefremov\Tasksync\Sync\RestoreEpoch;
 
 /**
  * Миграции схемы по версии модуля (ADR-023). Переустановка модуля не нужна и запрещена: она стирает реестр GUID.
@@ -22,14 +23,15 @@ final class Migrator
     public const CURSOR = 'schema_version';
 
     /** Номер схемы → версия модуля. 1 — этап 2 (develop ec78fc1); 2 — этап 3 (#20–#25, ревью); 3 — этап 4 (#26–#27) */
-    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0', 3 => '0.3.0'];
+    public const VERSIONS = [1 => '0.1.0', 2 => '0.2.0', 3 => '0.3.0', 4 => '0.4.0'];
 
-    public const SCHEMA = 3;
+    public const SCHEMA = 4;
 
     /** @var array<int, string> что меняет версия (для журнала; DDL — в install.sql) */
     public const NOTES = [
         2 => 'этап 3: outbox.ACTOR_ID/WAITING_SINCE, signal.LEVEL, b_tasksync_set_state, b_tasksync_owner, b_tasksync_file_job; подписки tasks/im/disk/main, в т. ч. Disk File::OnAfterUpdate',
         3 => 'этап 4: b_tasksync_stamp_progress, b_tasksync_match_candidate, b_tasksync_initial_run (первичная выгрузка)',
+        4 => 'этап 5: inbox.PARKED_SINCE/REQUESTED_AT (запрос зависимости через 10 минут), restore_epoch при установке и обновлении',
     ];
 
     /** @var list<string> */
@@ -126,6 +128,18 @@ final class Migrator
                 $n = $this->db->execute("UPDATE b_tasksync_signal SET LEVEL = 'info' WHERE CODE IN ('guid_alias', 'chat_file_copy') AND LEVEL <> 'info'");
 
                 return $n > 0 ? ['сигналы: уровень info у ' . $n . ' записей'] : [];
+            },
+            // 0.4.0 (#29): restore_epoch раньше не задавался (0) — случайное значение на установку; обнаружение отката
+            4 => function (): array {
+                $row = $this->db->fetchOne('SELECT VALUE FROM b_tasksync_cursor WHERE NAME = ?', [RestoreEpoch::CURSOR]);
+                if ($row !== null && (int) $row['VALUE'] !== 0) {
+                    return [];
+                }
+                $row === null
+                    ? $this->db->execute('INSERT INTO b_tasksync_cursor (NAME, VALUE) VALUES (?, ?)', [RestoreEpoch::CURSOR, RestoreEpoch::random()])
+                    : $this->db->execute('UPDATE b_tasksync_cursor SET VALUE = ? WHERE NAME = ?', [RestoreEpoch::random(), RestoreEpoch::CURSOR]);
+
+                return ['restore_epoch задан'];
             },
         ];
     }

@@ -11,3 +11,5 @@ $MESS['DSEFREMOV_TASKSYNC_OPT_TECH_USER'] = 'Технический пользо
 $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING'] = 'Push-сервер не настроен';
 $MESS['DSEFREMOV_TASKSYNC_PUSH_MISSING_DETAILS'] = 'Push-сервер — обязательное требование модуля: без него im отключает файлы в чатах, и вложения комментариев задач не синхронизируются. Причина: #REASON#. Настройте push-сервер (Настройки → Push and Pull) и обновите страницу.';
 $MESS['DSEFREMOV_TASKSYNC_PUSH_OK'] = 'Push-сервер настроен';
+$MESS['DSEFREMOV_TASKSYNC_OPT_EPOCH_MARKER'] = 'Путь к метке эпохи (вне бэкапа БД и файлов сайта; пусто — upload/dsefremov.tasksync/epoch.json)';
+$MESS['DSEFREMOV_TASKSYNC_EPOCH_MARKER_WARN'] = 'Метка эпохи лежит под DOCUMENT_ROOT: восстановление стенда из бэкапа сайта сам стенд не обнаружит';

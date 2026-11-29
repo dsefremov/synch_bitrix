@@ -85,6 +85,12 @@ class dsefremov_tasksync extends CModule
     {
         // Удаление модуля стирает реестр GUID; обновление версии — только миграциями (ADR-023), без переустановки.
         Application::getConnection()->executeSqlBatch(file_get_contents(__DIR__ . '/db/mysql/uninstall.sql'));
+        // метка эпохи вне БД (#29): со старой меткой новая установка выглядела бы восстановлением из бэкапа
+        $marker = trim((string) \Bitrix\Main\Config\Option::get($this->MODULE_ID, 'epoch_marker_path', ''));
+        $marker = $marker !== '' ? $marker : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/') . '/upload/' . $this->MODULE_ID . '/epoch.json';
+        if (is_file($marker)) {
+            @unlink($marker);
+        }
 
         return true;
     }

@@ -26,6 +26,19 @@ final class SqlOutbox
     public const WAITING_DEP = 'waiting_dep';
     public const WAITING_RECHECK_SECONDS = 3600;
     public const WAITING_MAX_SECONDS = 7 * 86400;
+    /** уровень 1 (ARCH 3.13.3): запись сверх срока или лимита, payload стёрт, GUID — в списке «грязных», seq закрывает gap */
+    public const TRIMMED = 'trimmed';
+    /** dead letter закрыт: повторён новой записью или закрыт без повтора (комментарий в LAST_ERROR), хранится 30 суток */
+    public const CLOSED = 'closed';
+    /** необработанные записи — их считают срок хранения и лимит */
+    public const UNPROCESSED = [self::PENDING, self::SENDING, self::WAITING_DEP];
+    /**
+     * Порядок новых записей в партии (ARCH 3.13.4): пользователи → группы → файлы → задачи → пункты и сообщения →
+     * удаления в обратном порядке (дочерние → задачи → группы → пользователи). Файлы раньше задач: задача
+     * ссылается на файлы (ADR-025). Внутри уровня — по ID (родитель раньше подзадачи), остальное — парковка.
+     */
+    private const LEVEL_SQL = "CASE WHEN OP = 'delete' THEN 10 + CASE ENTITY_TYPE WHEN 'task' THEN 1 WHEN 'group' THEN 2 WHEN 'user' THEN 3 ELSE 0 END"
+        . " ELSE CASE ENTITY_TYPE WHEN 'user' THEN 0 WHEN 'group' THEN 1 WHEN 'file' THEN 2 WHEN 'task' THEN 3 WHEN 'checklist_item' THEN 4 WHEN 'chat_message' THEN 4 ELSE 5 END END";
     public const GAP_PENDING = 'pending';
     public const GAP_SENT = 'sent';
 
@@ -79,7 +92,7 @@ final class SqlOutbox
         return $this->db->transaction(function () use ($now, $limit): array {
             $rows = $this->db->fetchAll(
                 'SELECT ' . self::COLUMNS . ' FROM b_tasksync_outbox WHERE STATUS IN (?, ?) AND NEXT_ATTEMPT_AT <= ?'
-                . ' ORDER BY CASE WHEN SEQ IS NULL THEN 1 ELSE 0 END, SEQ, ID LIMIT ' . max(1, $limit),
+                . ' ORDER BY CASE WHEN SEQ IS NULL THEN 1 ELSE 0 END, SEQ, ' . self::LEVEL_SQL . ', ID LIMIT ' . max(1, $limit),
                 [self::PENDING, self::WAITING_DEP, $now],
             );
             $out = [];
@@ -233,6 +246,127 @@ final class SqlOutbox
         $row = $this->db->fetchOne('SELECT ' . self::COLUMNS . ' FROM b_tasksync_outbox WHERE ID = ?', [$id]);
 
         return $row === null ? null : self::entry($row, (string) $row['STATUS']);
+    }
+
+    /** Повторить записи, ждущие паузы после parked/временной ошибки, сейчас (у пира появилась зависимость) */
+    public function wakeRetries(): int
+    {
+        return $this->db->execute('UPDATE b_tasksync_outbox SET NEXT_ATTEMPT_AT = 0 WHERE STATUS = ? AND ATTEMPTS > 0', [self::PENDING]);
+    }
+
+    /**
+     * Объём необработанных записей: строки, байты payload, время самой старой (ARCH 3.13.3)
+     *
+     * @return array{rows: int, bytes: int, oldest: int|null}
+     */
+    public function usage(): array
+    {
+        $row = $this->db->fetchOne(
+            'SELECT COUNT(*) AS N, COALESCE(SUM(LENGTH(PAYLOAD)), 0) AS B, MIN(CREATED_AT) AS O FROM b_tasksync_outbox WHERE STATUS IN (?, ?, ?)',
+            self::UNPROCESSED,
+        ) ?? [];
+
+        return ['rows' => (int) ($row['N'] ?? 0), 'bytes' => (int) ($row['B'] ?? 0), 'oldest' => ($row['O'] ?? null) === null ? null : (int) $row['O']];
+    }
+
+    /**
+     * Кандидаты на уровень 1, от старых к новым: ID, создана, байты payload (только pending и waiting_dep — не sending)
+     *
+     * @return list<array{id: int, created: int, bytes: int}>
+     */
+    public function trimCandidates(int $limit): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll(
+            'SELECT ID, CREATED_AT, COALESCE(LENGTH(PAYLOAD), 0) AS B FROM b_tasksync_outbox WHERE STATUS IN (?, ?) ORDER BY ID LIMIT ' . max(1, $limit),
+            [self::PENDING, self::WAITING_DEP],
+        ) as $row) {
+            $out[] = ['id' => (int) $row['ID'], 'created' => (int) $row['CREATED_AT'], 'bytes' => (int) $row['B']];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Перевести запись на уровень 1: незамороженная (только подсказка) удаляется, замороженная — trimmed без
+     * payload, её seq закроет gap (ADR-012). GUID в список «грязных» кладёт вызывающий.
+     */
+    public function trim(int $id, int $now): ?OutboxEntry
+    {
+        $entry = $this->get($id);
+        if ($entry === null) {
+            return null;
+        }
+        if ($entry->seq === null) {
+            $this->db->execute('DELETE FROM b_tasksync_outbox WHERE ID = ?', [$id]);
+        } else {
+            $this->db->execute(
+                'UPDATE b_tasksync_outbox SET STATUS = ?, PAYLOAD = NULL, LAST_ERROR = ?, UPDATED_AT = ? WHERE ID = ?',
+                [self::TRIMMED, 'уровень 1: сверх срока хранения или лимита outbox', $now, $id],
+            );
+            $this->requestGap($id);
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Уборка: подтверждённые (sent) и урезанные с подтверждённым gap — через 3 суток, закрытые dead letter —
+     * через 30 суток (ARCH 3.13.3)
+     */
+    public function purge(int $now): int
+    {
+        $n = $this->db->execute(
+            'DELETE FROM b_tasksync_outbox WHERE STATUS IN (?, ?) AND UPDATED_AT < ? AND (GAP_STATE IS NULL OR GAP_STATE = ?)',
+            [self::SENT, self::TRIMMED, $now - OutboxLimits::SENT_KEEP_SECONDS, self::GAP_SENT],
+        );
+
+        return $n + $this->db->execute(
+            'DELETE FROM b_tasksync_outbox WHERE STATUS = ? AND UPDATED_AT < ? AND (GAP_STATE IS NULL OR GAP_STATE = ?)',
+            [self::CLOSED, $now - OutboxLimits::CLOSED_KEEP_SECONDS, self::GAP_SENT],
+        );
+    }
+
+    /** Закрыть запись dead letter (повторена или закрыта без повтора) */
+    public function close(int $id, string $comment, int $now): void
+    {
+        $this->setStatus($id, self::CLOSED, $now, $comment);
+    }
+
+    /** @return array{id: int, entity_type: string, guid: string, op: string, status: string}|null */
+    public function row(int $id): ?array
+    {
+        $e = $this->get($id);
+
+        return $e === null ? null : ['id' => $e->id, 'entity_type' => $e->entityType, 'guid' => $e->guid, 'op' => $e->op, 'status' => $e->status];
+    }
+
+    /**
+     * @param list<string> $statuses
+     *
+     * @return list<array{id: int, seq: int|null, entity_type: string, guid: string, op: string, status: string, attempts: int, error: string|null, updated_at: int}>
+     */
+    public function byStatus(array $statuses, ?string $entityType, int $limit): array
+    {
+        if ($statuses === []) {
+            return [];
+        }
+        $where = 'STATUS IN (' . implode(', ', array_fill(0, \count($statuses), '?')) . ')';
+        $params = $statuses;
+        if ($entityType !== null) {
+            $where .= ' AND ENTITY_TYPE = ?';
+            $params[] = $entityType;
+        }
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT ' . self::COLUMNS . ', LAST_ERROR, UPDATED_AT FROM b_tasksync_outbox WHERE ' . $where . ' ORDER BY ID LIMIT ' . max(1, $limit), $params) as $row) {
+            $e = self::entry($row, (string) $row['STATUS']);
+            $out[] = [
+                'id' => $e->id, 'seq' => $e->seq, 'entity_type' => $e->entityType, 'guid' => $e->guid, 'op' => $e->op, 'status' => $e->status,
+                'attempts' => $e->attempts, 'error' => ($row['LAST_ERROR'] ?? null) === null ? null : (string) $row['LAST_ERROR'], 'updated_at' => (int) $row['UPDATED_AT'],
+            ];
+        }
+
+        return $out;
     }
 
     /** @return array<string, int> */

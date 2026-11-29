@@ -60,6 +60,7 @@ final class Worker
         $now = $this->node->now();
         $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false];
         Heartbeat::beat($this->node);
+        RestoreEpoch::checkLocal($this->node); // БД восстановлена из бэкапа — новая эпоха (#29)
         if ($this->node->cursors->get('paused_until') > $now || \Dsefremov\Tasksync\Initial\InitialSync::held($this->node)) {
             // пауза после отказа подписи или на время первичной выгрузки (cli/initial.php hold)
             $stats['paused'] = true;
@@ -76,7 +77,31 @@ final class Worker
         } else {
             $this->helloIfDue(); // раз в минуту: водяные знаки и deps_epoch пира (ADR-019)
         }
+        if (RestoreEpoch::required($this->node)) {
+            // пара ждёт полной пересинхронизации (#29): живой поток стоит, hello идёт
+            $stats['paused'] = true;
+            $this->log[] = 'resync_required: отправка остановлена до полной пересинхронизации (cli/resync.php на стенде 1)';
+
+            return $stats;
+        }
         $this->node->outbox->releaseStuck($now - self::STUCK_SECONDS, $now);
+        // срок хранения и лимит outbox: сверх — уровень 1 (#28); пир на связи — дозагрузка по «грязным» GUID
+        $retention = (new \Dsefremov\Tasksync\Queue\Retention($this->node))->run();
+        if ($retention['trimmed'] > 0) {
+            $this->log[] = sprintf('outbox: %d записей переведены на уровень 1 (список «грязных» GUID)', $retention['trimmed']);
+        }
+        if ($retention['error'] !== null) {
+            $this->log[] = $retention['error'];
+        }
+        $caught = (new CatchUp($this->node))->run();
+        if ($caught > 0) {
+            $this->log[] = sprintf('уровень 1: текущее состояние %d сущностей поставлено в outbox', $caught);
+        }
+        // получатель: событие ждёт зависимость дольше 10 минут — запросить её у пира (ARCH 3.13.4)
+        $requested = (new DependencyRequests($this->node, $this->client))->run();
+        if ($requested > 0) {
+            $this->log[] = sprintf('запрошено у пира недостающих зависимостей: %d', $requested);
+        }
         foreach ($this->node->outbox->expireWaiting($now) as $expired) {
             ++$stats['dead'];
             $this->node->dirty->add($expired->guid, $expired->entityType, SqlDirtyList::REASON_DEAD, $now);
@@ -169,6 +194,7 @@ final class Worker
             return false;
         }
         $this->node->cursors->set('last_hello_sent', $now);
+        RestoreEpoch::checkLocal($this->node); // hello уходит уже с новой эпохой, если БД восстановлена
         $response = $this->client->call('hello', json_encode(Hello::build($this->node), JSON_THROW_ON_ERROR));
         $data = $response->status === 200 ? $response->json() : null;
         if ($response->status === 409) {

@@ -158,4 +158,10 @@ step "15. Итог: очереди пусты (кроме имитированн
 for s in $A $B; do echo "$s outbox: $(st $s state | q "sorted(set(o['STATUS'] for o in d['outbox']))")"; done
 # теги — множество: порядок элементов не значим (ADR-015)
 norm() { python3 -c "import sys,ast; print(sorted((t[0], t[1], sorted(t[2])) for t in ast.literal_eval(sys.stdin.read()) if t[0]!=sys.argv[1]))" "$1"; }
-diff <(notes $A | norm 'не доедет (dead)') <(notes $B | norm '-') && echo "заметки на $A и $B совпадают (dead-заметка на $B ждёт сверки этапа 5 — она в списке dirty)"
+FAILS=0
+# итоговые проверки — строка «ИТОГ», как в других e2e (журнал выше — для разбора)
+if [ "$(st $A state | q "set(o['STATUS'] for o in d['outbox']) <= {'sent', 'dead'}")" = "True" ]; then echo "OK: $A: в outbox только sent и имитированный dead"; else echo "FAIL: $A: в outbox необработанные"; FAILS=$((FAILS+1)); fi
+if [ "$(st $B state | q "set(o['STATUS'] for o in d['outbox']) <= {'sent'}")" = "True" ]; then echo "OK: $B: в outbox только sent"; else echo "FAIL: $B: в outbox необработанные"; FAILS=$((FAILS+1)); fi
+if diff <(notes $A | norm 'не доедет (dead)') <(notes $B | norm '-'); then echo "OK: заметки на $A и $B совпадают (dead-заметка не доехала — она в списке dirty)"; else echo "FAIL: заметки различаются"; FAILS=$((FAILS+1)); fi
+echo
+if [ "$FAILS" -eq 0 ]; then echo "ИТОГ: все проверки OK"; else echo "ИТОГ: FAIL=$FAILS"; exit 1; fi

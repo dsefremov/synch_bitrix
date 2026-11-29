@@ -46,6 +46,9 @@ final class MigrationTest extends TestCase
         self::assertSame($guids, self::registry($db), 'реестр GUID сохранён');
         self::assertSame([['guid_alias', 'info'], ['outbox_dead', 'warn']], array_map(static fn(array $r): array => [$r['CODE'], $r['LEVEL']], $db->fetchAll('SELECT CODE, LEVEL FROM b_tasksync_signal ORDER BY ID')));
         self::assertEqualsCanonicalizing(Events::LIST, $events->handlers);
+        $epoch = (int) ($db->fetchOne("SELECT VALUE FROM b_tasksync_cursor WHERE NAME = 'restore_epoch'")['VALUE'] ?? 0);
+        self::assertGreaterThan(0, $epoch, 'restore_epoch задан при обновлении (#29)');
+        self::assertContains('restore_epoch задан', $log);
 
         $writes = $events->writes;
         $before = self::dump($db);
@@ -62,6 +65,7 @@ final class MigrationTest extends TestCase
         $migrator->migrate();
         self::assertSame(self::shape(SqliteSchema::create()), self::shape($db));
         self::assertFalse($migrator->isBehind());
+        self::assertGreaterThan(0, (int) ($db->fetchOne("SELECT VALUE FROM b_tasksync_cursor WHERE NAME = 'restore_epoch'")['VALUE'] ?? 0), 'restore_epoch задан при установке (#29)');
 
         $db->execute('UPDATE b_tasksync_cursor SET VALUE = ? WHERE NAME = ?', [Migrator::SCHEMA + 1, Migrator::CURSOR]);
         $this->expectExceptionMessage('новее кода модуля');

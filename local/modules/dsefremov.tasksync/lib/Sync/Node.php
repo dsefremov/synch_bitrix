@@ -40,6 +40,10 @@ final class Node
     public readonly SqlFileJobs $fileJobs;
     public readonly SqlOwnerStore $owners;
     public readonly \Dsefremov\Tasksync\Initial\SqlInitialStore $initial;
+    /** срок хранения и лимит outbox (#28); портал задаёт из опций модуля */
+    public \Dsefremov\Tasksync\Queue\OutboxLimits $limits;
+    /** метка эпохи вне БД (#29): портал — файл в upload; null — только обнаружение пиром */
+    public ?EpochMarker $epochMarker = null;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
@@ -73,6 +77,7 @@ final class Node
         $this->signalLog = new SqlSignalLog($db);
         $this->dirty = new SqlDirtyList($db);
         $this->fileJobs = new SqlFileJobs($db);
+        $this->limits = new \Dsefremov\Tasksync\Queue\OutboxLimits();
         $this->clock = new HlcClock($nodeId, $time, onSkew: function (int $aheadMs): void {
             $this->signal(SqlSignalLog::CLOCK_SKEW, sprintf('часы пира %s на %d мс (нужен NTP)', $aheadMs > 0 ? 'впереди' : 'отстают', abs($aheadMs)));
         });

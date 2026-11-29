@@ -72,6 +72,15 @@ final class ServiceFactory
 
         $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
         $this->node->actAs = ActingUser::run(...);
+        // срок хранения и лимит outbox (#28, ARCH 3.13.3): опции outbox_retention_days, outbox_max_rows, outbox_max_mb
+        $this->node->limits = new \Dsefremov\Tasksync\Queue\OutboxLimits(
+            max(1, (int) Option::get(Module::ID, 'outbox_retention_days', '14')) * 86400,
+            max(10, (int) Option::get(Module::ID, 'outbox_max_rows', '100000')),
+            max(1, (int) Option::get(Module::ID, 'outbox_max_mb', '500')) * 1024 * 1024,
+        );
+        // метка эпохи вне БД (#29): БД восстановлена из бэкапа без этого файла — новая эпоха и полная пересинхронизация.
+        // Опция epoch_marker_path — файл вне каталогов, попадающих в бэкап БД (по умолчанию upload модуля)
+        $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker(self::epochMarkerPath());
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };
@@ -122,6 +131,20 @@ final class ServiceFactory
     public function verifier(): RequestVerifier
     {
         return new RequestVerifier($this->config, new SqlNonceStore($this->db));
+    }
+
+    /** Путь метки эпохи (#29): опция epoch_marker_path, по умолчанию upload модуля — тогда предупреждение (ADR-028) */
+    public static function epochMarkerPath(): string
+    {
+        $path = trim((string) Option::get(Module::ID, 'epoch_marker_path', ''));
+
+        return $path !== '' ? $path : \Dsefremov\Tasksync\Sync\FileEpochMarker::defaultPath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    }
+
+    /** Предупреждение, если метка эпохи попадает в бэкап файлов сайта (null — всё в порядке) */
+    public static function epochMarkerWarning(): ?string
+    {
+        return \Dsefremov\Tasksync\Sync\FileEpochMarker::backupWarning(self::epochMarkerPath(), (string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
     }
 
     public function peerClient(): CurlPeerClient

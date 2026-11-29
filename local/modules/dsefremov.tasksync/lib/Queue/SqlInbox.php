@@ -56,15 +56,17 @@ final class SqlInbox
         $json = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $waiting = $waitingFor === [] ? null : implode(',', $waitingFor);
         // проверка наличия, а не число изменённых строк: MySQL не считает строку с теми же значениями изменённой
+        // PARKED_SINCE — начало ожидания зависимости (через 10 минут получатель запросит её сам, ARCH 3.13.4)
+        $parked = $status === self::PARKED ? $now : null;
         if ($this->db->fetchOne('SELECT 1 AS X FROM b_tasksync_inbox WHERE EVENT_ID = ?', [$e->eventId]) !== null) {
             $this->db->execute(
-                'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = ?, RECEIVED_AT = ? WHERE EVENT_ID = ?',
-                [$status, $json, $waiting, $now, $e->eventId],
+                'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = ?, RECEIVED_AT = ?, PARKED_SINCE = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(PARKED_SINCE, ?) END WHERE EVENT_ID = ?',
+                [$status, $json, $waiting, $now, $parked, $parked, $e->eventId],
             );
         } else {
             $this->db->execute(
-                'INSERT INTO b_tasksync_inbox (EVENT_ID, OP_KEY, ORIGIN_NODE, SEQ, ENTITY_TYPE, GUID, STATUS, WAITING_FOR, RESULT, RECEIVED_AT) VALUES (?, ?, ?, ?, ?, UNHEX(?), ?, ?, ?, ?)',
-                [$e->eventId, $e->opKey, $e->originNode, $e->seq, $e->entityType, SqlGuidRegistry::hex($e->guid), $status, $waiting, $json, $now],
+                'INSERT INTO b_tasksync_inbox (EVENT_ID, OP_KEY, ORIGIN_NODE, SEQ, ENTITY_TYPE, GUID, STATUS, WAITING_FOR, RESULT, RECEIVED_AT, PARKED_SINCE) VALUES (?, ?, ?, ?, ?, UNHEX(?), ?, ?, ?, ?, ?)',
+                [$e->eventId, $e->opKey, $e->originNode, $e->seq, $e->entityType, SqlGuidRegistry::hex($e->guid), $status, $waiting, $json, $now, $parked],
             );
         }
     }
@@ -101,6 +103,32 @@ final class SqlInbox
         }
 
         return ['status' => (string) $row['STATUS'], 'result' => $out];
+    }
+
+    /**
+     * parked дольше порога, по которым пора (снова) запросить зависимости у отправителя
+     *
+     * @return list<array{id: int, waiting_for: list<string>}>
+     */
+    public function parkedOverdue(int $parkedBefore, int $requestedBefore): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll(
+            'SELECT ID, WAITING_FOR FROM b_tasksync_inbox WHERE STATUS = ? AND PARKED_SINCE <= ? AND (REQUESTED_AT IS NULL OR REQUESTED_AT <= ?) ORDER BY ID LIMIT 500',
+            [self::PARKED, $parkedBefore, $requestedBefore],
+        ) as $row) {
+            $out[] = ['id' => (int) $row['ID'], 'waiting_for' => array_values(array_filter(explode(',', (string) ($row['WAITING_FOR'] ?? ''))))];
+        }
+
+        return $out;
+    }
+
+    /** @param list<int> $ids */
+    public function markRequested(array $ids, int $now): void
+    {
+        foreach ($ids as $id) {
+            $this->db->execute('UPDATE b_tasksync_inbox SET REQUESTED_AT = ? WHERE ID = ?', [$now, $id]);
+        }
     }
 
     /** Событие, ждавшее зависимость, закрыто gap: больше не придёт (ADR-012) */

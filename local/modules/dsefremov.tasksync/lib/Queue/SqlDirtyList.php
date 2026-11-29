@@ -18,6 +18,12 @@ final class SqlDirtyList
     public const REASON_GAP = 'gap';
     /** отправитель: запись outbox стала dead — состояние нужно переслать сверкой */
     public const REASON_DEAD = 'dead';
+    /** отправитель: запись outbox сверх срока хранения или лимита (уровень 1, ARCH 3.13.3) — дозагрузка автоматически */
+    public const REASON_OVERFLOW = 'overflow';
+    /** отправитель: получатель запросил недостающую зависимость (parked дольше 10 минут, ARCH 3.13.4) */
+    public const REASON_REQUESTED = 'requested';
+    /** причины, по которым текущее состояние отправляется автоматически (dead — только вручную, через dead letter) */
+    public const AUTO = [self::REASON_OVERFLOW, self::REASON_REQUESTED];
 
     public function __construct(private readonly Db $db) {}
 
@@ -41,11 +47,23 @@ final class SqlDirtyList
         $this->db->execute('DELETE FROM b_tasksync_dirty WHERE GUID = UNHEX(?)', [SqlGuidRegistry::hex($guid)]);
     }
 
-    /** @return list<array{guid: string, entity_type: string, reason: string, since: int}> */
-    public function all(): array
+    /** Снять GUID, только если он в списке по этой причине (gap у получателя закрыт приходом той же сущности) */
+    public function removeIfReason(string $guid, string $reason): void
+    {
+        $this->db->execute('DELETE FROM b_tasksync_dirty WHERE GUID = UNHEX(?) AND REASON = ?', [SqlGuidRegistry::hex($guid), $reason]);
+    }
+
+    /**
+     * @param list<string>|null $reasons
+     *
+     * @return list<array{guid: string, entity_type: string, reason: string, since: int}>
+     */
+    public function all(?array $reasons = null, int $limit = 0): array
     {
         $out = [];
-        foreach ($this->db->fetchAll('SELECT LOWER(HEX(GUID)) AS H, ENTITY_TYPE, REASON, SINCE FROM b_tasksync_dirty ORDER BY SINCE') as $row) {
+        $where = $reasons === null || $reasons === [] ? '' : ' WHERE REASON IN (' . implode(', ', array_fill(0, \count($reasons), '?')) . ')';
+        $sql = 'SELECT LOWER(HEX(GUID)) AS H, ENTITY_TYPE, REASON, SINCE FROM b_tasksync_dirty' . $where . ' ORDER BY SINCE' . ($limit > 0 ? ' LIMIT ' . $limit : '');
+        foreach ($this->db->fetchAll($sql, $reasons ?? []) as $row) {
             $out[] = [
                 'guid' => Uuid::fromBinary((string) hex2bin((string) $row['H'])),
                 'entity_type' => (string) $row['ENTITY_TYPE'],

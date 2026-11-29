@@ -20,6 +20,7 @@ $options = [
     ['outbox_batch_size', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_BATCH'), ['text', 6]],
     ['retry_max_attempts', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_RETRY'), ['text', 6]],
     ['enable_stub_handler', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_STUB'), ['text', 2]],
+    ['epoch_marker_path', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_EPOCH_MARKER'), ['text', 60]],
 ];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && check_bitrix_sessid() && isset($_POST['save'])) {
@@ -41,6 +42,17 @@ if ($pushProblem !== null) {
     ]);
 } else {
     CAdminMessage::ShowMessage(['TYPE' => 'OK', 'MESSAGE' => Loc::getMessage('DSEFREMOV_TASKSYNC_PUSH_OK')]);
+}
+
+// метка эпохи (#29, ADR-028) под DOCUMENT_ROOT попадает в бэкап файлов сайта — восстановление стенд сам не увидит
+$epochWarning = \Dsefremov\Tasksync\Bitrix\ServiceFactory::epochMarkerWarning();
+if ($epochWarning !== null) {
+    CAdminMessage::ShowMessage([
+        'TYPE' => 'ERROR',
+        'MESSAGE' => Loc::getMessage('DSEFREMOV_TASKSYNC_EPOCH_MARKER_WARN'),
+        'DETAILS' => htmlspecialcharsbx($epochWarning),
+        'HTML' => true,
+    ]);
 }
 
 $tabControl = new CAdminTabControl('tabControl', [
