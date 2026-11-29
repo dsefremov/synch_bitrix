@@ -40,7 +40,7 @@ final class FakeTasks implements TaskGateway
         $this->rows[$id] = $this->merge([
             'TITLE' => '', 'DESCRIPTION' => '', 'PRIORITY' => 1, 'STATUS' => 2, 'DEADLINE' => null, 'START_DATE_PLAN' => null,
             'END_DATE_PLAN' => null, 'CREATED_BY' => 0, 'RESPONSIBLE_ID' => 0, 'GROUP_ID' => 0, 'PARENT_ID' => 0,
-            'ACCOMPLICES' => [], 'AUDITORS' => [], 'TAGS' => [], 'UF' => [],
+            'ACCOMPLICES' => [], 'AUDITORS' => [], 'TAGS' => [], 'FILES' => [], 'UF' => [],
         ], $fields);
         $this->fire('add', $id);
 

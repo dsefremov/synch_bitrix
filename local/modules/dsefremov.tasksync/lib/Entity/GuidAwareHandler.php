@@ -12,4 +12,11 @@ interface GuidAwareHandler extends EntityHandler
 {
     /** @param array<string, mixed> $fields */
     public function applyNew(string $guid, array $fields): int;
+
+    /**
+     * Обновление существующей; GUID нужен, например, файлу — скачать новую версию содержимого.
+     *
+     * @param array<string, mixed> $fields только поля, которые нужно записать
+     */
+    public function applyExisting(string $guid, int $localId, array $fields): int;
 }

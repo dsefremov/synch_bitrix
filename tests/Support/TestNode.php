@@ -9,6 +9,7 @@ use Dsefremov\Tasksync\Entity\AutocreateLimit;
 use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
@@ -20,6 +21,8 @@ use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Sync\Receiver;
 use Dsefremov\Tasksync\Sync\SyncContext;
+use Dsefremov\Tasksync\Transport\PeerClient;
+use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 
 /** Стенд в памяти: своя БД SQLite, заметки-заглушки, обработчик событий «как в портале» */
 final class TestNode
@@ -35,13 +38,16 @@ final class TestNode
     public readonly AutocreateLimit $userLimit;
     public readonly FakeChecklists $checklists;
     public readonly FakeChat $chat;
+    public readonly FakeFiles $files;
+    /** клиент к пиру для скачивания файлов (ставит Pair) */
+    public ?\Dsefremov\Tasksync\Transport\PeerClient $peerClient = null;
     public readonly ChecklistReconciler $checklistReconciler;
     public const TECH_USER_ID = 1;
 
     /** @var list<string> итоги ChangeRecorder на каждое событие */
     public array $events = [];
 
-    public function __construct(string $nodeId, string $peerId, public readonly FakeTime $time, string $primary = 'b24a', int $userLimit = AutocreateLimit::DEFAULT_LIMIT)
+    public function __construct(string $nodeId, string $peerId, public readonly FakeTime $time, string $primary = 'b24a', int $userLimit = AutocreateLimit::DEFAULT_LIMIT, int $fileLimit = FileHandler::DEFAULT_MAX_BYTES)
     {
         $this->db = SqliteSchema::create();
         $this->notes = new NoteStore($this->db);
@@ -63,7 +69,12 @@ final class TestNode
         $handlers->register(new TaskHandler($this->tasks, $refs));
         $this->checklists = new FakeChecklists();
         $handlers->register(new ChecklistHandler($this->checklists, $refs, $this->node->owners));
-        $this->chat = new FakeChat($this->tasks);
+        $this->files = new FakeFiles();
+        $handlers->register(new FileHandler($this->files, new PeerFileFetcher(
+            fn(): PeerClient => $this->peerClient ?? throw new \RuntimeException('нет клиента пира'),
+            fn(): int => intdiv($this->time->ms, 1000),
+        ), $fileLimit));
+        $this->chat = new FakeChat($this->tasks, $this->files);
         $handlers->register(new ChatMessageHandler($this->chat, $this->tasks, $refs, $this->node->owners));
         // как im:OnAfterMessagesAdd/Update/Delete: только чат задачи, системные — мимо
         $this->chat->listen(function (string $op, int $id, array $m): void {

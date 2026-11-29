@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Sync;
 
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Envelope\Capabilities;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
+use Dsefremov\Tasksync\Guid\Uuid;
 use Dsefremov\Tasksync\Transport\AuthException;
+use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
 
 /**
@@ -21,6 +24,8 @@ final class Endpoint
         'receive' => 'POST',
         'hello' => 'POST',
         'capabilities' => 'GET',
+        // содержимое файла по короткоживущей подписанной ссылке (#25, ARCH 3.7)
+        'file' => 'GET',
     ];
 
     /** @var list<string> строки для журнала портала */
@@ -34,7 +39,7 @@ final class Endpoint
     /**
      * @param array<string, string> $headers
      *
-     * @return array{status: int, body: array<mixed>}
+     * @return array{status: int, body: array<mixed>, file?: string} file — путь к двоичному ответу
      */
     public function handle(string $action, string $method, string $path, array $headers, string $raw, string $remoteIp, bool $https, int $now): array
     {
@@ -62,6 +67,7 @@ final class Endpoint
             return match ($action) {
                 'receive' => $this->receive($body),
                 'hello' => $this->hello($body),
+                'file' => $this->file($path, $now),
                 default => self::out(200, Capabilities::describe($this->node->nodeId, $this->node->handlers, $this->node->primaryNode)),
             };
         } catch (EnvelopeException|\InvalidArgumentException $e) {
@@ -84,6 +90,26 @@ final class Endpoint
         array_push($this->log, ...$receiver->log);
 
         return self::out(200, $result);
+    }
+
+    /** @return array{status: int, body: array<mixed>, file?: string} */
+    private function file(string $path, int $now): array
+    {
+        parse_str((string) parse_url($path, PHP_URL_QUERY), $q);
+        $guid = \is_string($q['guid'] ?? null) ? $q['guid'] : '';
+        $exp = \is_string($q['exp'] ?? null) && ctype_digit($q['exp']) ? (int) $q['exp'] : 0;
+        if ($exp < $now || $exp > $now + PeerFileFetcher::TTL + 60) {
+            return self::out(403, ['error' => 'Forbidden: ссылка просрочена']);
+        }
+        $record = Uuid::isValid($guid) ? $this->node->registry->findByGuid($this->node->registry->canonical($guid)) : null;
+        $handler = $this->node->handlers->has(FileHandler::TYPE) ? $this->node->handlers->get(FileHandler::TYPE) : null;
+        $filePath = $record !== null && $record->entityType === FileHandler::TYPE && $record->localId !== null && !$record->isDeleted() && $handler instanceof FileHandler
+            ? $handler->pathOf($record->localId) : null;
+        if ($filePath === null) {
+            return self::out(404, ['error' => 'Not Found']);
+        }
+
+        return ['status' => 200, 'body' => [], 'file' => $filePath];
     }
 
     /**

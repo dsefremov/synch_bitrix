@@ -11,6 +11,8 @@
 //   cl_add {"guid":task,"title":..,"parent":"название"|null,"important":bool}  cl_update {"guid":task,"title":..,"fields":{TITLE,IS_COMPLETE,..}}
 //   cl_delete_v2 {"guid":task,"title":..} — как новая карточка: сохранение списка без пункта (события пункта нет)
 //   reconcile — ночная сверка (cli/reconcile.php --full)
+//   msg_post {"guid":task,"text":..} — сообщение в чат задачи от "as"   msg_edit {"guid":task,"text":..,"new":..}
+//   msg_delete {"guid":task,"text":..} — как в чате (мягкое удаление)
 //   "as":"login" в любом действии — от имени пользователя (как в браузере), по умолчанию admin
 // Задачи — через ClassicTaskGateway модуля (CTaskItem только за шлюзом), пользователи и группы — CUser,
 // CSocNetGroup, чек-листы — штатный фасад; события модуля пишут outbox как в UI.
@@ -29,7 +31,7 @@ use Dsefremov\Tasksync\Bitrix\ServiceFactory;
 use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
 
-foreach (['dsefremov.tasksync', 'tasks', 'socialnetwork', 'recyclebin'] as $m) {
+foreach (['dsefremov.tasksync', 'tasks', 'socialnetwork', 'recyclebin', 'im'] as $m) {
     Loader::includeModule($m) || exit("нет модуля $m\n");
 }
 $s = ServiceFactory::get();
@@ -53,6 +55,23 @@ $itemByTitle = static function (int $taskId, string $title) use ($cl): int {
         }
     }
     exit("нет пункта $title\n");
+};
+$chatOf = static fn(int $taskId): int => (int) (\Bitrix\Main\Application::getConnection()->query("SELECT ID FROM b_im_chat WHERE ENTITY_TYPE = 'TASKS_TASK' AND ENTITY_ID = '" . $taskId . "'")->fetch()['ID'] ?? exit("нет чата задачи\n"));
+$messages = static function (int $taskId): array {
+    return \Bitrix\Main\Application::getConnection()->query(
+        'SELECT m.ID, m.AUTHOR_ID, m.MESSAGE, UNIX_TIMESTAMP(m.DATE_CREATE) AS TS,'
+        . " (SELECT PARAM_VALUE FROM b_im_message_param WHERE MESSAGE_ID = m.ID AND PARAM_NAME = 'IS_DELETED' LIMIT 1) AS DEL,"
+        . " (SELECT PARAM_VALUE FROM b_im_message_param WHERE MESSAGE_ID = m.ID AND PARAM_NAME = 'TASKSYNC_GUID' LIMIT 1) AS MARKER"
+        . " FROM b_im_message m JOIN b_im_chat c ON c.ID = m.CHAT_ID AND c.ENTITY_TYPE = 'TASKS_TASK' AND c.ENTITY_ID = '" . $taskId . "' ORDER BY m.ID",
+    )->fetchAll();
+};
+$msgByText = static function (int $taskId, string $text) use ($messages): array {
+    foreach ($messages($taskId) as $m) {
+        if ($m['MESSAGE'] === $text && $m['DEL'] !== 'Y') {
+            return $m;
+        }
+    }
+    exit("нет сообщения $text\n");
 };
 $run = static function (\Closure $fn) use ($args, $userId): void {
     // от имени пользователя, как в браузере: события модуля видят автора, корзина — владельца
@@ -135,6 +154,29 @@ switch ($action) {
             $c->get(\Bitrix\Tasks\V2\Internal\Service\CheckList\CheckListService::class)->save($list, $taskId, ActingUser::id());
         });
         break;
+    case 'msg_post':
+        $taskId = $taskByGuid($args);
+        $chatId = $chatOf($taskId);
+        $author = $userId((string) ($args['as'] ?? 'admin'));
+        $run(static function () use ($chatId, $author, $args, &$out): void {
+            $out['ok'] = $out['id'] = (int) CIMMessenger::Add(['DIALOG_ID' => 'chat' . $chatId, 'MESSAGE_TYPE' => 'X', 'FROM_USER_ID' => $author, 'MESSAGE' => (string) $args['text']]);
+        });
+        break;
+    case 'msg_edit':
+        $m = $msgByText($taskByGuid($args), (string) $args['text']);
+        $run(static function () use ($m, $args, &$out): void { // как из чата: с проверкой прав текущего пользователя
+            $r = (new \Bitrix\Im\V2\Message\Update\UpdateService(new \Bitrix\Im\V2\Message((int) $m['ID'])))->update(['MESSAGE' => (string) $args['new']]);
+            $out['ok'] = $r->isSuccess() ?: $r->getErrorMessages();
+        });
+        break;
+    case 'msg_delete':
+        $m = $msgByText($taskByGuid($args), (string) $args['text']);
+        $run(static function () use ($m, &$out): void {
+            $r = \Bitrix\Im\V2\Message\Delete\DeleteService::getInstanceByMessage(new \Bitrix\Im\V2\Message((int) $m['ID']))
+                ->setContext((new \Bitrix\Im\V2\Service\Context())->setUserId(ActingUser::id()))->delete();
+            $out['ok'] = $r->isSuccess() ?: $r->getErrorMessages();
+        });
+        break;
     case 'reconcile':
         $out['reconcile'] = shell_exec('php -f ' . escapeshellarg($_SERVER['DOCUMENT_ROOT'] . '/local/modules/dsefremov.tasksync/cli/reconcile.php') . ' -- --full 2>&1');
         break;
@@ -191,7 +233,9 @@ foreach (TaskTable::getList(['select' => ['ID'], 'order' => ['ID' => 'ASC']])->f
         $i = (array) $cl->get($itemId);
         $items[] = ['TITLE' => $i['TITLE'], 'PARENT' => $i['PARENT_ID'] > 0 ? ($cl->get($i['PARENT_ID'])['TITLE'] ?? null) : null, 'DONE' => $i['IS_COMPLETE'], 'IMPORTANT' => $i['IS_IMPORTANT'], 'GUID' => $guid('checklist_item', $itemId)];
     }
-    $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
+    $chat = array_map(static fn(array $m): array => ['AUTHOR' => $login((int) $m['AUTHOR_ID']) ?? 'system', 'MESSAGE' => $m['MESSAGE'], 'DELETED' => $m['DEL'] === 'Y',
+        'MARKER' => $m['MARKER'], 'DATE' => gmdate('Y-m-d\\TH:i:s\\Z', (int) $m['TS']), 'GUID' => $guid('chat_message', (int) $m['ID'])], $messages((int) $row['ID']));
+    $out['tasks'][] = ['ID' => (int) $row['ID'], 'CHECKLIST' => $items, 'CHAT' => $chat, 'GUID' => $guid('task', (int) $row['ID']), 'TITLE' => $t['TITLE'], 'DESCRIPTION' => $t['DESCRIPTION'], 'STATUS' => $t['STATUS'],
         'PRIORITY' => $t['PRIORITY'], 'DEADLINE' => $t['DEADLINE'], 'CREATED_BY' => $login($t['CREATED_BY']), 'RESPONSIBLE' => $login($t['RESPONSIBLE_ID']),
         'AUDITORS' => $members($t['AUDITORS']), 'ACCOMPLICES' => $members($t['ACCOMPLICES']), 'TAGS' => $tags, 'GROUP' => $group, 'PARENT' => $parent, 'UF' => $t['UF']];
 }

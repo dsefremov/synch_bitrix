@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Entity\Task;
 
 use Dsefremov\Tasksync\Entity\EntityHandler;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\RefResolver;
 use Dsefremov\Tasksync\Entity\User\UserHandler;
@@ -12,7 +13,7 @@ use Dsefremov\Tasksync\Entity\User\UserHandler;
 /**
  * Задачи (#21, #22). Снимок — стандартные поля, ссылки только GUID (постановщик, ответственный, группа,
  * родительская задача, соисполнители, наблюдатели), теги, переносимые UF_*. Соисполнители, наблюдатели и
- * теги — множества (ADR-015). Пользователи, группа и родитель — зависимости: уходят раньше задачи,
+ * теги и вложения (файлы, #25) — множества (ADR-015). Пользователи, группа и родитель — зависимости: уходят раньше задачи,
  * без них получатель паркует конверт.
  */
 final class TaskHandler implements EntityHandler
@@ -69,6 +70,16 @@ final class TaskHandler implements EntityHandler
             sort($guids);
             $out[$f] = array_values(array_unique($guids));
         }
+        // вложения (#25): файлы по GUID — множество; не зависимость (файл больше лимита не держит задачу)
+        $files = [];
+        foreach (\is_array($t['FILES'] ?? null) ? $t['FILES'] : [] as $id) {
+            $guid = \is_numeric($id) ? $this->refs->guidOf(FileHandler::TYPE, (int) $id) : null;
+            if ($guid !== null) {
+                $files[] = $guid;
+            }
+        }
+        sort($files);
+        $out['FILES'] = array_values(array_unique($files));
         $tags = [];
         foreach (\is_array($t['TAGS'] ?? null) ? $t['TAGS'] : [] as $tag) {
             if (\is_scalar($tag)) {
@@ -117,6 +128,15 @@ final class TaskHandler implements EntityHandler
                 $data[$f] = $ids;
             }
         }
+        if (\array_key_exists('FILES', $fields)) {
+            $data['FILES'] = [];
+            foreach (\is_array($fields['FILES']) ? $fields['FILES'] : [] as $guid) {
+                $id = \is_string($guid) ? $this->refs->localIdOf($guid) : null;
+                if ($id !== null) {
+                    $data['FILES'][] = $id; // не доехавший файл допишется, когда придёт (Receiver::resolveLateRefs)
+                }
+            }
+        }
         if (\array_key_exists('TAGS', $fields)) {
             $data['TAGS'] = [];
             foreach (\is_array($fields['TAGS']) ? $fields['TAGS'] : [] as $tag) {
@@ -146,7 +166,7 @@ final class TaskHandler implements EntityHandler
 
     public function setFields(): array
     {
-        return ['ACCOMPLICES', 'AUDITORS', 'TAGS'];
+        return ['ACCOMPLICES', 'AUDITORS', 'TAGS', 'FILES'];
     }
 
     public function delete(int $localId): void

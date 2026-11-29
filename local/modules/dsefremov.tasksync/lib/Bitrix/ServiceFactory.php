@@ -8,6 +8,7 @@ use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
+use Dsefremov\Tasksync\Bitrix\Disk\FileGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Im\ChatGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
@@ -18,6 +19,7 @@ use Dsefremov\Tasksync\Entity\AutocreateLimit;
 use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\HandlerRegistry;
 use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
@@ -29,6 +31,7 @@ use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
 use Dsefremov\Tasksync\Transport\CurlPeerClient;
+use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
 use Dsefremov\Tasksync\Transport\SqlNonceStore;
 use Dsefremov\Tasksync\Transport\TransportConfig;
@@ -79,6 +82,14 @@ final class ServiceFactory
             $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
             $taskGateway = new ClassicTaskGateway();
             $this->handlers->register(new TaskHandler($taskGateway, $refs));
+            if (Loader::includeModule('disk')) {
+                // #25: лимит файла — 100 МБ по умолчанию (опция max_file_size_mb); содержимое — по подписанной ссылке пира
+                $maxMb = (int) Option::get(Module::ID, 'max_file_size_mb', (string) intdiv(FileHandler::DEFAULT_MAX_BYTES, 1024 * 1024));
+                $this->handlers->register(new FileHandler(new FileGatewayBitrix(), new PeerFileFetcher(
+                    fn(): CurlPeerClient => $this->peerClient(),
+                    static fn(): int => time(),
+                ), max(1, $maxMb) * 1024 * 1024));
+            }
             if (Loader::includeModule('im')) {
                 $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(), $taskGateway, $refs, $this->node->owners));
             }

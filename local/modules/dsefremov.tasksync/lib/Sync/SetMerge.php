@@ -6,6 +6,7 @@ namespace Dsefremov\Tasksync\Sync;
 
 use Dsefremov\Tasksync\Clock\Hlc;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
+use Dsefremov\Tasksync\Guid\Uuid;
 use Dsefremov\Tasksync\State\SqlSetStore;
 
 /**
@@ -37,10 +38,17 @@ final class SetMerge
             }
         }
         foreach ($known as $hash => $state) {
-            if ($state['p'] && !isset($seen[$hash])) {
+            // ссылка на сущность, которой здесь ещё нет (файл больше лимита, не доехал): локальный снимок её
+            // показать не может — это не «убрать», элемент сохраняется (иначе открепили бы файл у пира)
+            if ($state['p'] && !isset($seen[$hash]) && !self::unresolved($node, $state['e'])) {
                 $node->sets->save($guid, $field, $state['e'], false, $hlc ??= $node->clock->now(), $state['base']);
             }
         }
+    }
+
+    private static function unresolved(Node $node, mixed $element): bool
+    {
+        return \is_string($element) && Uuid::isValid($element) && $node->registry->findByGuid($element) === null;
     }
 
     /**

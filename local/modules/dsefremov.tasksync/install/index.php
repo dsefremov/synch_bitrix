@@ -101,6 +101,9 @@ class dsefremov_tasksync extends CModule
         ['im', 'OnAfterMessagesAdd', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesAdd'],
         ['im', 'OnAfterMessagesUpdate', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesUpdate'],
         ['im', 'OnAfterMessagesDelete', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesDelete'],
+        // файлы (#25): новая версия и переименование синхронизируемого файла
+        ['disk', 'onAfterAddVersion', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterAddVersion'],
+        ['disk', 'onAfterRenameObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterRenameObject'],
         // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
         ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];

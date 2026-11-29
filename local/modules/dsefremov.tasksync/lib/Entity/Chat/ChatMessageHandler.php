@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Entity\Chat;
 
+use Dsefremov\Tasksync\Entity\File\FileHandler;
 use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\OwnerDeletedException;
 use Dsefremov\Tasksync\Entity\RefResolver;
@@ -56,8 +57,19 @@ final class ChatMessageHandler implements GuidAwareHandler
             return null;
         }
         $this->owners->set(self::TYPE, $localId, $m['TASK_ID']);
+        $files = [];
+        foreach ($m['FILE_IDS'] as $fileId) {
+            $g = $this->refs->guidOf(FileHandler::TYPE, $fileId);
+            if ($g !== null) {
+                $files[] = $g;
+            }
+        }
+        $out = ['TASK' => $task, 'AUTHOR' => $author, 'MESSAGE' => $m['MESSAGE'], 'DATE' => $m['DATE']];
+        if ($files !== []) {
+            $out['FILES'] = $files; // вложения комментария (#25); поле только у сообщений с файлами
+        }
 
-        return ['TASK' => $task, 'AUTHOR' => $author, 'MESSAGE' => $m['MESSAGE'], 'DATE' => $m['DATE']];
+        return $out;
     }
 
     public function upgrade(int $fromVersion, array $fields): array
@@ -86,6 +98,7 @@ final class ChatMessageHandler implements GuidAwareHandler
             \is_string($fields['MESSAGE'] ?? null) ? $fields['MESSAGE'] : '',
             \is_string($fields['DATE'] ?? null) ? $fields['DATE'] : gmdate('Y-m-d\TH:i:s+00:00'),
             $guid,
+            $this->localFiles($fields['FILES'] ?? []),
         );
         $this->owners->set(self::TYPE, $id, $taskId);
 
@@ -102,6 +115,11 @@ final class ChatMessageHandler implements GuidAwareHandler
         }
 
         return $localId;
+    }
+
+    public function applyExisting(string $guid, int $localId, array $fields): int
+    {
+        return $this->apply($localId, $fields);
     }
 
     public function setFields(): array
@@ -157,6 +175,24 @@ final class ChatMessageHandler implements GuidAwareHandler
         $auditors[] = $userId;
         $this->tasks->update($taskId, ['AUDITORS' => $auditors]);
         $this->refs->changed(TaskHandler::TYPE, $taskId);
+    }
+
+    /**
+     * Файлы, уже доехавшие сюда; не доехавший (больше лимита) — сообщение без него (ARCH 3.7)
+     *
+     * @return list<int>
+     */
+    private function localFiles(mixed $guids): array
+    {
+        $ids = [];
+        foreach (\is_array($guids) ? $guids : [] as $g) {
+            $id = \is_string($g) ? $this->refs->localIdOf($g) : null;
+            if ($id !== null) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
     }
 
     private static function id(mixed $v): int

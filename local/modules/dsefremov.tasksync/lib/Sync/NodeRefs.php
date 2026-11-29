@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Sync;
 
+use Dsefremov\Tasksync\Entity\ContentAddressedHandler;
 use Dsefremov\Tasksync\Entity\RefResolver;
 use Dsefremov\Tasksync\Envelope\Envelope;
 
@@ -25,8 +26,18 @@ final class NodeRefs implements RefResolver
         if ($record !== null) {
             return $record->guid;
         }
-        if ($this->node->handlers->get($entityType)->snapshot($localId) === null) {
+        $handler = $this->node->handlers->get($entityType);
+        if ($handler->snapshot($localId) === null) {
             return null; // системный пользователь и т. п. — не синхронизируется
+        }
+        if ($handler instanceof ContentAddressedHandler) {
+            // копия известного файла (вложение в чат копирует файл в папку чата) — GUID оригинала, без дубля
+            foreach ($handler->sameContent($localId) as $other) {
+                $known = $this->node->registry->findByLocal($entityType, $other);
+                if ($known !== null && !$known->isDeleted()) {
+                    return $known->guid;
+                }
+            }
         }
         $record = $this->node->registry->registerLocal($entityType, $localId, $this->node->nodeId);
         $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $this->node->now());

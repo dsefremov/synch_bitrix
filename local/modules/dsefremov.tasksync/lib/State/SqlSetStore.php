@@ -6,6 +6,7 @@ namespace Dsefremov\Tasksync\State;
 
 use Dsefremov\Tasksync\Clock\Hlc;
 use Dsefremov\Tasksync\Db\Db;
+use Dsefremov\Tasksync\Guid\Uuid;
 use Dsefremov\Tasksync\Registry\SqlGuidRegistry;
 
 /** Элементы полей-множеств: (GUID, поле, элемент) → есть/убран + метка HLC (ADR-015) */
@@ -52,6 +53,21 @@ final class SqlSetStore
             $params[] = json_encode($element, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             $this->db->execute('INSERT INTO b_tasksync_set_state (PRESENT, HLC, BASE_HLC, GUID, FIELD, ELEM_HASH, ELEM) VALUES (?, ?, ?, UNHEX(?), ?, ?, ?)', $params);
         });
+    }
+
+    /**
+     * Чьи поля-множества содержат элемент (поздняя ссылка: файл доехал после задачи)
+     *
+     * @return list<array{guid: string, field: string}>
+     */
+    public function holders(mixed $element): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT LOWER(HEX(GUID)) AS G, FIELD FROM b_tasksync_set_state WHERE ELEM_HASH = ? AND PRESENT = 1', [self::hash($element)]) as $row) {
+            $out[] = ['guid' => Uuid::fromBinary((string) hex2bin((string) $row['G'])), 'field' => (string) $row['FIELD']];
+        }
+
+        return $out;
     }
 
     public static function hash(mixed $element): string

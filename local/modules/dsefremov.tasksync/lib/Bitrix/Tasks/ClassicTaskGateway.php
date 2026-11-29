@@ -76,6 +76,7 @@ final class ClassicTaskGateway implements TaskGateway
             'ACCOMPLICES' => array_map(intval(...), (array) ($d['ACCOMPLICES'] ?? [])),
             'AUDITORS' => array_map(intval(...), (array) ($d['AUDITORS'] ?? [])),
             'TAGS' => array_values(array_map(strval(...), (array) ($d['TAGS'] ?? []))),
+            'FILES' => array_values(self::attached($id)),
             'UF' => [],
         ];
         foreach (self::DATES as $f) {
@@ -99,7 +100,7 @@ final class ClassicTaskGateway implements TaskGateway
 
     public function update(int $id, array $fields): void
     {
-        $data = $this->toBitrix($fields);
+        $data = $this->toBitrix($fields, $id);
         if ($data !== []) {
             $this->asActor(static fn(int $u): bool => (new \CTaskItem($id, $u))->update($data) !== false);
         }
@@ -135,15 +136,61 @@ final class ClassicTaskGateway implements TaskGateway
     }
 
     /**
+     * Вложения задачи (#25): ID вложения (b_disk_attached_object) → ID файла Диска
+     *
+     * @return array<int, int>
+     */
+    private static function attached(int $taskId): array
+    {
+        $out = [];
+        if ($taskId <= 0) {
+            return $out;
+        }
+        $rows = \Bitrix\Main\Application::getConnection()->query(
+            "SELECT ID, OBJECT_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND ENTITY_ID = " . $taskId
+            . " AND ENTITY_TYPE = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql(\Bitrix\Tasks\Integration\Disk\Connector\Task::class) . "' ORDER BY ID",
+        )->fetchAll();
+        foreach ($rows as $r) {
+            $out[(int) $r['ID']] = (int) $r['OBJECT_ID'];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Список файлов Диска → значение UF_TASK_WEBDAV_FILES: уже прикреплённые — ID вложения, новые — n<ID файла>;
+     * отсутствующие в списке открепляются (файл на Диске остаётся, ARCH 3.7)
+     *
+     * @param list<int> $fileIds
+     *
+     * @return list<int|string>
+     */
+    private static function webdavValue(int $taskId, array $fileIds): array
+    {
+        $byFile = array_flip(self::attached($taskId));
+        $out = [];
+        foreach (array_unique($fileIds) as $fileId) {
+            $out[] = isset($byFile[$fileId]) ? $byFile[$fileId] : 'n' . $fileId;
+        }
+
+        return $out;
+    }
+
+    /**
      * @param array<string, mixed> $fields
      *
      * @return array<string, mixed>
      */
-    private function toBitrix(array $fields): array
+    private function toBitrix(array $fields, int $taskId = 0): array
     {
         $data = [];
         foreach ($fields as $k => $v) {
-            if ($k === 'UF') {
+            if ($k === 'FILES') {
+                $data['UF_TASK_WEBDAV_FILES'] = self::webdavValue($taskId, array_map(intval(...), (array) $v));
+                if ($data['UF_TASK_WEBDAV_FILES'] === []) {
+                    $data['UF_TASK_WEBDAV_FILES'] = ['']; // пустой список — открепить все
+                }
+            } elseif ($k === 'UF') {
                 $allowed = $this->ufMeta();
                 foreach ((array) $v as $code => $value) {
                     if (isset($allowed[$code])) {

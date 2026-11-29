@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace Dsefremov\Tasksync\Bitrix\Im;
 
+use Bitrix\Im\V2\Message;
+use Bitrix\Im\V2\Message\Delete\DeleteService;
+use Bitrix\Im\V2\Message\Delete\DeletionMode;
+use Bitrix\Im\V2\Message\Update\UpdateService;
+use Bitrix\Im\V2\Service\Context;
 use Bitrix\Main\Application;
 use Bitrix\Main\Type\DateTime;
 use Dsefremov\Tasksync\Entity\Chat\ChatGateway;
@@ -11,7 +16,7 @@ use Dsefremov\Tasksync\Entity\Chat\ChatGateway;
 /**
  * Чат задачи в im (#24, ADR-006/007, prototypes/README #5, #9): чат — b_im_chat ENTITY_TYPE=TASKS_TASK;
  * отправка CIMMessenger::Add от имени автора с MESSAGE_DATE в формате сайта и PARAMS[TASKSYNC_GUID];
- * правка и удаление — CIMMessenger::Update/Delete от имени автора. SKIP_USER_CHECK не используется:
+ * правка и удаление — V2 UpdateService/DeleteService (CIMMessenger::Update/Delete требуют push-сервер). SKIP_USER_CHECK не используется:
  * автор к этому моменту уже участник задачи (обработчик) и, значит, участник чата.
  */
 final class ChatGatewayBitrix implements ChatGateway
@@ -36,6 +41,10 @@ final class ChatGatewayBitrix implements ChatGateway
             'DATE' => gmdate('Y-m-d\TH:i:s+00:00', (int) $row['TS']),
             'SYSTEM' => (int) $row['AUTHOR_ID'] === 0,
             'DELETED' => $row['IS_DELETED'] === 'Y',
+            'FILE_IDS' => array_map(
+                static fn(array $p): int => (int) $p['PARAM_VALUE'],
+                Application::getConnection()->query('SELECT PARAM_VALUE FROM b_im_message_param WHERE MESSAGE_ID = ' . $messageId . " AND PARAM_NAME = 'FILE_ID' ORDER BY ID")->fetchAll(),
+            ),
         ];
     }
 
@@ -51,7 +60,7 @@ final class ChatGatewayBitrix implements ChatGateway
         return $row === false ? null : (int) $row['ID'];
     }
 
-    public function add(int $taskId, int $authorId, string $message, string $dateIso, string $guid): int
+    public function add(int $taskId, int $authorId, string $message, string $dateIso, string $guid, array $fileIds = []): int
     {
         $chatId = $this->chatId($taskId);
         if (!$this->isMember($chatId, $authorId)) {
@@ -62,9 +71,19 @@ final class ChatGatewayBitrix implements ChatGateway
                 throw new \RuntimeException(sprintf('автор #%d ещё не участник чата задачи #%d', $authorId, $taskId));
             }
         }
+        // вложения (#25): копия файла в папку чата от имени автора — как «прикрепить с Диска»
+        $copies = [];
+        foreach ($fileIds as $fileId) {
+            $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, $authorId);
+            if (!$copy instanceof \Bitrix\Disk\File) {
+                throw new \RuntimeException(sprintf('файл #%d не скопирован в чат задачи #%d', $fileId, $taskId));
+            }
+            $copies[] = (int) $copy->getId();
+        }
         global $APPLICATION;
         $APPLICATION->ResetException();
-        $id = (int) \CIMMessenger::Add([
+        $extra = $copies === [] ? [] : ['FILES' => $copies];
+        $id = (int) \CIMMessenger::Add($extra + [
             'DIALOG_ID' => 'chat' . $chatId,
             'MESSAGE_TYPE' => 'X',
             'FROM_USER_ID' => $authorId,
@@ -84,19 +103,29 @@ final class ChatGatewayBitrix implements ChatGateway
     public function update(int $messageId, string $message): void
     {
         $current = $this->get($messageId);
-        if ($current === null || $message === '') {
-            return; // пустой текст в Update означает удаление — не путать
+        if ($current === null || $current['DELETED'] || $message === '') {
+            return; // пустой текст при правке означает удаление — не путать
         }
-        if (!\CIMMessenger::Update($messageId, $message, true, true, $current['AUTHOR_ID'], true)) {
-            throw new \RuntimeException('CIMMessenger::Update: сообщение #' . $messageId . ' не изменено');
+        // правка уже разрешена на стенде-источнике; CIMMessenger::Update без push-сервера всегда false
+        $r = (new UpdateService(new Message($messageId)))->withoutCheckAccess()->setUrlPreview(false)->update(['MESSAGE' => $message]);
+        if (!$r->isSuccess()) {
+            throw new \RuntimeException('UpdateService: ' . implode('; ', $r->getErrorMessages()));
         }
     }
 
     public function delete(int $messageId): void
     {
         $current = $this->get($messageId);
-        if ($current !== null && !$current['DELETED']) {
-            \CIMMessenger::Delete($messageId, $current['AUTHOR_ID'], false, true);
+        if ($current === null || $current['DELETED']) {
+            return;
+        }
+        // мягкое удаление, как из чата: остаётся «сообщение удалено»
+        $r = DeleteService::getInstanceByMessage(new Message($messageId))
+            ->setContext((new Context())->setUserId($current['AUTHOR_ID']))
+            ->setMode(DeletionMode::Soft)
+            ->delete();
+        if (!$r->isSuccess()) {
+            throw new \RuntimeException('DeleteService: ' . implode('; ', $r->getErrorMessages()));
         }
     }
 

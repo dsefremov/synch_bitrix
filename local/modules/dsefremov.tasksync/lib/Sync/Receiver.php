@@ -528,13 +528,14 @@ final class Receiver
                 $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
             }
             $action = 'created';
+            $this->resolveLateRefs($e->guid);
             foreach ($incoming as $name => $value) {
                 if (!\in_array($name, $setFields, true)) {
                     $newVersions[$name] = FieldVersion::of($value, $this->fieldHlc($hlcs, $e, $name));
                 }
             }
         } elseif ($toApply !== []) {
-            $handler->apply($localId, $toApply);
+            $handler instanceof GuidAwareHandler ? $handler->applyExisting($e->guid, $localId, $toApply) : $handler->apply($localId, $toApply);
             $action = 'updated';
         }
         foreach ($newVersions as $name => $version) {
@@ -548,6 +549,33 @@ final class Receiver
             'action' => $matched ? 'matched' : $action,
             'conflicts' => $conflicts,
         ];
+    }
+
+    /**
+     * Поздняя ссылка: сущность (файл) доехала после той, что на неё ссылается во множестве (вложения задачи),
+     * — дописать её туда. Порядок обычно обратный (файл раньше задачи), это — повтор после сбоя скачивания.
+     */
+    private function resolveLateRefs(string $guid): void
+    {
+        foreach ($this->node->sets->holders($guid) as $h) {
+            $owner = $this->node->registry->findByGuid($h['guid']);
+            if ($owner === null || $owner->localId === null || $owner->isDeleted() || !$this->node->handlers->has($owner->entityType)) {
+                continue;
+            }
+            $handler = $this->node->handlers->get($owner->entityType);
+            $present = [];
+            foreach ($this->node->sets->elements($h['guid'], $h['field']) as $state) {
+                if ($state['p']) {
+                    $present[] = $state['e'];
+                }
+            }
+            $handler->apply($owner->localId, [$h['field'] => $present]);
+            $after = $handler->snapshot($owner->localId);
+            if ($after !== null) {
+                $state = $this->node->state->get($h['guid']);
+                $this->node->state->save($h['guid'], new SyncState($state->localVersion, $state->peerVersionSeen, ChangeRecorder::fingerprint($after)));
+            }
+        }
     }
 
     /** @param array<string, mixed> $hlcs */

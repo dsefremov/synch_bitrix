@@ -51,4 +51,40 @@ final class CurlPeerClient implements PeerClient
 
         return new PeerResponse($status, $response, $error !== '' ? $error : null);
     }
+
+    public function download(string $action, array $query, string $destPath, int $maxBytes): PeerResponse
+    {
+        $path = self::PATH . $action . '&' . http_build_query($query);
+        $headers = [];
+        foreach (Signer::headers($this->config->signKeyId, $this->config->signSecret(), 'GET', $path, '', time()) as $name => $value) {
+            $headers[] = $name . ': ' . $value;
+        }
+        $fh = fopen($destPath, 'wb');
+        if ($fh === false) {
+            return new PeerResponse(0, '', 'не открыть ' . $destPath);
+        }
+        $ch = curl_init($this->config->peerUrl . $path);
+        $options = [
+            CURLOPT_FILE => $fh,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_TIMEOUT => max(300, $this->config->timeoutSeconds),
+            CURLOPT_CONNECTTIMEOUT => min(10, $this->config->timeoutSeconds),
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_SSL_VERIFYPEER => $this->config->verifyPeerTls,
+            CURLOPT_SSL_VERIFYHOST => $this->config->verifyPeerTls ? 2 : 0,
+            CURLOPT_NOPROGRESS => false,
+            // обрыв, если пир отдаёт больше лимита (Content-Length может не быть)
+            CURLOPT_XFERINFOFUNCTION => static fn($c, int $dlTotal, int $dl): int => $dl > $maxBytes || $dlTotal > $maxBytes ? 1 : 0,
+        ];
+        if ($this->config->peerCaFile !== null && $this->config->peerCaFile !== '') {
+            $options[CURLOPT_CAINFO] = $this->config->peerCaFile;
+        }
+        curl_setopt_array($ch, $options);
+        $ok = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $error = curl_error($ch);
+        fclose($fh);
+
+        return $ok === false ? new PeerResponse(0, '', $error !== '' ? $error : 'curl error') : new PeerResponse($status, '');
+    }
 }
