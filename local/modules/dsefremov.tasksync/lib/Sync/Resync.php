@@ -23,9 +23,7 @@ final class Resync
 {
     public const DRY_RUN_CURSOR = 'resync_dry_run_at';
     public const DRY_RUN_TTL = 3600;
-    private const CHUNK_BUCKETS = 32;
     private const CHUNK_GUIDS = 1000;
-    private const KINDS = ['create_on_peer', 'create_here', 'update', 'delete_on_peer', 'delete_here'];
 
     public function __construct(private readonly Node $node, private readonly PeerClient $client) {}
 
@@ -34,22 +32,33 @@ final class Resync
      *
      * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}}
      */
-    public function plan(): array
+    public function plan(string $trigger = 'cli'): array
     {
-        $diff = $this->diff();
-        $this->node->cursors->set(self::DRY_RUN_CURSOR, $this->node->now());
+        return $this->logged(true, $trigger, function (): array {
+            $diff = $this->diff();
+            $this->node->cursors->set(self::DRY_RUN_CURSOR, $this->node->now());
 
-        return $diff['report'];
+            return $diff['report'];
+        });
     }
 
     /**
      * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}, sent_here: int, sent_peer: int}
      */
-    public function apply(bool $force = false): array
+    public function apply(bool $force = false, string $trigger = 'cli'): array
     {
         if (!$force && $this->node->cursors->get(self::DRY_RUN_CURSOR) < $this->node->now() - self::DRY_RUN_TTL) {
             throw new \RuntimeException('сначала dry-run (cli/resync.php plan) и просмотр отчёта: применение — не позже часа после него, иначе --force');
         }
+
+        return $this->logged(false, $trigger, fn(): array => $this->applyNow());
+    }
+
+    /**
+     * @return array{dry_run: bool, types: array<string, array<string, int>>, totals: array{differ: int, buckets_differ: int}, cut: array{here: int, peer: int}, sent_here: int, sent_peer: int}
+     */
+    private function applyNow(): array
+    {
         $diff = $this->diff();
         $here = $this->node->cursors->get('out_seq');
         $begin = $this->peer(['phase' => 'begin', 'cut' => $here, 'restore_epoch' => RestoreEpoch::ensure($this->node)]);
@@ -187,75 +196,43 @@ final class Resync
      */
     private function diff(): array
     {
-        if ($this->node->nodeId !== $this->node->primaryNode) {
-            throw new \RuntimeException(sprintf('здесь стенд 2 (%s): полную пересинхронизацию запускайте на стенде 1 (%s) — там cli/resync.php plan, затем apply', $this->node->nodeId, $this->node->primaryNode));
-        }
-        $types = array_keys($this->node->handlers->schemaVersions());
-        $peer = $this->peerCall('buckets', ['types' => $types]);
-        $peerTypes = \is_array($peer['types'] ?? null) ? $peer['types'] : [];
-        $buckets = new Buckets($this->node);
-        $report = ['dry_run' => true, 'types' => [], 'totals' => ['differ' => 0, 'buckets_differ' => 0], 'cut' => ['here' => $this->node->cursors->get('out_seq'), 'peer' => \is_int($peer['out_seq'] ?? null) ? $peer['out_seq'] : 0]];
-        $sendHere = [];
-        $sendPeer = [];
-        foreach ($types as $type) {
-            $mine = $buckets->digest($type);
-            $theirs = \is_array($peerTypes[$type] ?? null) ? $peerTypes[$type] : [];
-            $differ = [];
-            foreach (array_unique([...array_keys($mine), ...array_map('strval', array_keys($theirs))]) as $b) {
-                $b = (string) $b;
-                if (($mine[$b] ?? null) != ($theirs[$b] ?? null)) {
-                    $differ[] = str_pad($b, 2, '0', STR_PAD_LEFT);
-                }
-            }
-            $row = array_fill_keys(self::KINDS, 0) + ['buckets_differ' => \count($differ)];
-            foreach (array_chunk($differ, self::CHUNK_BUCKETS) as $chunk) {
-                $here = $buckets->items($type, $chunk);
-                $resp = $this->peerCall('items', ['type' => $type, 'buckets' => $chunk]);
-                $there = \is_array($resp['items'] ?? null) ? $resp['items'] : [];
-                foreach (array_unique([...array_keys($here), ...array_keys($there)]) as $guid) {
-                    $guid = (string) $guid;
-                    $h = $here[$guid] ?? null;
-                    $t = isset($there[$guid]) && \is_string($there[$guid]) ? $there[$guid] : null;
-                    if ($h === $t) {
-                        continue;
-                    }
-                    $hereLive = $h !== null && $h !== Buckets::DELETED && $h !== Buckets::MISSING;
-                    $thereLive = $t !== null && $t !== Buckets::DELETED && $t !== Buckets::MISSING;
-                    if ($hereLive && $thereLive) {
-                        ++$row['update'];
-                        $sendHere[$guid] = $type;
-                        $sendPeer[$guid] = $type;
-                    } elseif ($hereLive) {
-                        ++$row[$t === Buckets::DELETED ? 'delete_here' : 'create_on_peer'];
-                        if ($t === Buckets::DELETED) {
-                            $sendPeer[$guid] = $type;
-                        } else {
-                            $sendHere[$guid] = $type;
-                        }
-                    } elseif ($thereLive) {
-                        ++$row[$h === Buckets::DELETED ? 'delete_on_peer' : 'create_here'];
-                        if ($h === Buckets::DELETED) {
-                            $sendHere[$guid] = $type;
-                        } else {
-                            $sendPeer[$guid] = $type;
-                        }
-                    } elseif ($h === Buckets::DELETED xor $t === Buckets::DELETED) {
-                        // удалено у одной, у другой нет/недоступно — надгробие разошлём, чтобы реестр совпал
-                        ++$row[$h === Buckets::DELETED ? 'delete_on_peer' : 'delete_here'];
-                        if ($h === Buckets::DELETED) {
-                            $sendHere[$guid] = $type;
-                        } else {
-                            $sendPeer[$guid] = $type;
-                        }
-                    }
-                }
-            }
-            $report['types'][$type] = $row;
-            $report['totals']['differ'] += $row['create_on_peer'] + $row['create_here'] + $row['update'] + $row['delete_on_peer'] + $row['delete_here'];
-            $report['totals']['buckets_differ'] += $row['buckets_differ'];
-        }
+        self::assertPrimary($this->node);
 
-        return ['report' => $report, 'send_here' => $sendHere, 'send_peer' => $sendPeer];
+        return (new HashCompare($this->node, $this->client))->compare();
+    }
+
+    /** Пересинхронизация — только со стенда 1 (ADR-027); на стенде 2 — отказ с подсказкой (CLI и админка) */
+    public static function assertPrimary(Node $node): void
+    {
+        if ($node->nodeId !== $node->primaryNode) {
+            throw new \RuntimeException(sprintf('здесь стенд 2 (%s): полную пересинхронизацию запускайте на стенде 1 (%s) — там cli/resync.php plan, затем apply', $node->nodeId, $node->primaryNode));
+        }
+    }
+
+    /**
+     * Прогон в журнал b_tasksync_run (#30): отказ стенда 2 — до записи, ошибка — failed.
+     *
+     * @template T of array{totals: array{differ: int, buckets_differ: int}}
+     *
+     * @param callable(): T $fn
+     *
+     * @return T
+     */
+    private function logged(bool $dryRun, string $trigger, callable $fn): array
+    {
+        self::assertPrimary($this->node);
+        $log = new RunLog($this->node->db);
+        $id = $log->start(RunLog::KIND_RESYNC, $trigger, $dryRun, $this->node->now());
+        try {
+            $report = $fn();
+            $log->finish($id, $report['totals']['differ'], $report, $this->node->now());
+
+            return $report;
+        } catch (\Throwable $e) {
+            $log->fail($id, $e->getMessage(), $this->node->now());
+
+            throw $e;
+        }
     }
 
     /**
@@ -269,7 +246,7 @@ final class Resync
     }
 
     /**
-     * @param 'buckets'|'items'|'resync' $action
+     * @param 'resync' $action
      * @param array<string, mixed>              $body
      *
      * @return array<mixed>

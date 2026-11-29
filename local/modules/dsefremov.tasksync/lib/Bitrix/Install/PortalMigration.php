@@ -39,6 +39,11 @@ final class PortalMigration
                 \CAgent::AddAgent(self::AGENT, Module::ID, 'N', 60);
                 $log[] = 'агент воркера добавлен';
             }
+            // страницы админки (#31, #32) — и при обновлении без переустановки
+            $root = (string) ($_SERVER['DOCUMENT_ROOT'] ?? '');
+            if ($root !== '' && \function_exists('getLocalPath')) {
+                $log = array_merge($log, \Dsefremov\Tasksync\Bitrix\Admin\AdminFiles::install($root, (string) getLocalPath('modules/' . Module::ID)));
+            }
 
             return $log;
         } finally {

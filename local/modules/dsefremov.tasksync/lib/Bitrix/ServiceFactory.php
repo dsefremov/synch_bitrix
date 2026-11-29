@@ -43,6 +43,7 @@ use Dsefremov\Tasksync\Transport\TransportConfig;
  */
 final class ServiceFactory
 {
+    public const RECONCILE_LOCK = 'tasksync_reconcile';
     public const EVENT_COLLECT_HANDLERS = 'OnTaskSyncCollectHandlers';
 
     private static ?self $instance = null;
@@ -55,6 +56,7 @@ final class ServiceFactory
     public ?NoteStore $stubNotes = null;
     /** сверка чек-листов (#23): по активности задачи и ночью; null — задачи не синхронизируются */
     public ?ChecklistReconciler $checklists = null;
+    public ?\Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch $checklistWatch = null;
 
     private function __construct()
     {
@@ -78,6 +80,9 @@ final class ServiceFactory
             max(10, (int) Option::get(Module::ID, 'outbox_max_rows', '100000')),
             max(1, (int) Option::get(Module::ID, 'outbox_max_mb', '500')) * 1024 * 1024,
         );
+        // запрос недостающей зависимости у пира (#28): через dependency_request_minutes ожидания, по умолчанию 10, минимум 1
+        $depMinutes = trim((string) Option::get(Module::ID, 'dependency_request_minutes', '10'));
+        $this->node->dependencyRequestAfter = ($depMinutes === '' ? 10 : max(1, (int) $depMinutes)) * 60;
         // метка эпохи вне БД (#29): БД восстановлена из бэкапа без этого файла — новая эпоха и полная пересинхронизация.
         // Опция epoch_marker_path — файл вне каталогов, попадающих в бэкап БД (по умолчанию upload модуля)
         $this->node->epochMarker = new \Dsefremov\Tasksync\Sync\FileEpochMarker(self::epochMarkerPath());
@@ -113,6 +118,19 @@ final class ServiceFactory
         $this->recorder = new ChangeRecorder($this->node);
         if (isset($checklistGateway)) {
             $this->checklists = new ChecklistReconciler($this->node, $this->recorder, $checklistGateway, $this->node->owners);
+            // tasks 26.1100: удаление пункта в новой карточке видно только по ревизии чек-листа (ADR-031)
+            $db = $this->db;
+            $this->checklistWatch = new \Dsefremov\Tasksync\Entity\Checklist\ChecklistRevisionWatch($this->node, $this->checklists, static function () use ($db): array {
+                if ($db->fetchOne("SELECT 1 AS X FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'b_tasks_checklist_revision'") === null) {
+                    return []; // ядро до ревизий чек-листа: хватает ACTIVITY_DATE
+                }
+                $out = [];
+                foreach ($db->fetchAll("SELECT ENTITY_ID, REVISION FROM b_tasks_checklist_revision WHERE ENTITY_TYPE = 'task'") as $row) {
+                    $out[(int) $row['ENTITY_ID']] = (int) $row['REVISION'];
+                }
+
+                return $out;
+            });
         }
         $this->stubNotes?->listen(function (string $op, int $id): void {
             $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
@@ -150,5 +168,61 @@ final class ServiceFactory
     public function peerClient(): CurlPeerClient
     {
         return new CurlPeerClient($this->config);
+    }
+
+    /** Первичная выгрузка и решения по неоднозначным парам — общий вход для CLI (cli/initial.php) и админки */
+    public function initialSync(): \Dsefremov\Tasksync\Initial\InitialSync
+    {
+        return new \Dsefremov\Tasksync\Initial\InitialSync(
+            $this->node,
+            new \Dsefremov\Tasksync\Bitrix\Initial\BitrixLocalInventory($this->db),
+            new \Dsefremov\Tasksync\Bitrix\Initial\BitrixUfProbe($this->db),
+            $this->peerClient(),
+        );
+    }
+
+    /**
+     * Сверка по хэшам (#30) под блокировкой БД tasksync_reconcile (общая с cli/reconcile.php): параллельный запуск
+     * из cron, CLI и админки исключён. Отдельный процесс от воркера — живую отправку не блокирует.
+     *
+     * @return array<string, mixed>
+     */
+    public function reconcile(bool $dryRun, string $trigger): array
+    {
+        $connection = \Bitrix\Main\Application::getConnection();
+        if (!$connection->lock(self::RECONCILE_LOCK, 0)) {
+            throw new \RuntimeException('сверка уже идёт (блокировка ' . self::RECONCILE_LOCK . ')');
+        }
+        try {
+            return (new \Dsefremov\Tasksync\Sync\Reconcile($this->node, $this->peerClient()))->run($dryRun, $trigger);
+        } finally {
+            $connection->unlock(self::RECONCILE_LOCK);
+        }
+    }
+
+    /** Время ночной сверки «ЧЧ:ММ» (опция reconcile_at, пусто — выключена) */
+    public static function reconcileAt(): string
+    {
+        return trim((string) Option::get(Module::ID, 'reconcile_at', '03:30'));
+    }
+
+    /** @return array<string, mixed> состояние пары (#31) — страница статуса и cli/status.php */
+    public function pairStatus(): array
+    {
+        $status = (new \Dsefremov\Tasksync\Admin\PairStatus($this->node))->collect(array_values(array_filter([self::epochMarkerWarning()])));
+        $status['reconcile_at'] = self::reconcileAt();
+        $status['dependency_request_minutes'] = intdiv($this->node->dependencyRequestAfter, 60);
+
+        return $status;
+    }
+
+    /**
+     * @param array<string, mixed>|null $status
+     *
+     * @return list<array{code: string, level: string, text: string}> алерты (#32)
+     */
+    public function alerts(?array $status = null): array
+    {
+        return \Dsefremov\Tasksync\Admin\Alerts::evaluate($status ?? $this->pairStatus(), $this->node->signalLog->since($this->node->now() - \Dsefremov\Tasksync\Admin\Alerts::WINDOW_SECONDS));
     }
 }

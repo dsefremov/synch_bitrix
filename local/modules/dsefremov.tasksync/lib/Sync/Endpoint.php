@@ -10,6 +10,7 @@ use Dsefremov\Tasksync\Envelope\EnvelopeException;
 use Dsefremov\Tasksync\Guid\Uuid;
 use Dsefremov\Tasksync\Initial\InitialSync;
 use Dsefremov\Tasksync\Initial\PeerInventory;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Transport\AuthException;
 use Dsefremov\Tasksync\Transport\PeerFileFetcher;
 use Dsefremov\Tasksync\Transport\RequestVerifier;
@@ -21,6 +22,8 @@ use Dsefremov\Tasksync\Transport\RequestVerifier;
  */
 final class Endpoint
 {
+    private const AUTH_SIGNALLED = 'auth_failed_signalled';
+
     /** действие → HTTP-метод */
     public const ROUTES = [
         'receive' => 'POST',
@@ -65,6 +68,11 @@ final class Endpoint
             $this->verifier->verify($method, $path, $headers, $raw, $remoteIp, $https, $now);
         } catch (AuthException $e) {
             $this->log[] = sprintf('отказ %d: %s', $e->status, $e->reason);
+            // ошибки подписи — алерт (ARCH 3.13.8); сигнал не чаще раза в 10 минут: эндпоинт открыт, журнал не засорить
+            if ($now - $this->node->cursors->get(self::AUTH_SIGNALLED) >= 600) {
+                $this->node->cursors->set(self::AUTH_SIGNALLED, $now);
+                $this->node->signal(SqlSignalLog::AUTH_FAILED, sprintf('отказ %d запросу %s с %s: %s', $e->status, $action, $remoteIp, $e->reason));
+            }
 
             return self::out($e->status, ['error' => $e->getMessage()]);
         }

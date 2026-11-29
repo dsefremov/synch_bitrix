@@ -22,8 +22,11 @@ final class SqlDirtyList
     public const REASON_OVERFLOW = 'overflow';
     /** отправитель: получатель запросил недостающую зависимость (parked дольше 10 минут, ARCH 3.13.4) */
     public const REASON_REQUESTED = 'requested';
+
+    /** расхождение, найденное сверкой по хэшам (#30): текущее состояние уходит обычной догонкой */
+    public const REASON_RECONCILE = 'reconcile';
     /** причины, по которым текущее состояние отправляется автоматически (dead — только вручную, через dead letter) */
-    public const AUTO = [self::REASON_OVERFLOW, self::REASON_REQUESTED];
+    public const AUTO = [self::REASON_OVERFLOW, self::REASON_REQUESTED, self::REASON_RECONCILE];
 
     public function __construct(private readonly Db $db) {}
 

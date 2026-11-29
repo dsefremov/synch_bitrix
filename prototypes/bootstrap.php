@@ -60,9 +60,16 @@ function task_row(int $id): ?array
 /** Выполнить отложенные фоновые задания (в веб-запросе ядро делает это после ответа) */
 function flush_jobs(): void
 {
+    global $USER;
+    $id = \is_object($USER) ? (int) $USER->GetID() : 1;
     $app = \Bitrix\Main\Application::getInstance();
     $m = new \ReflectionMethod($app, 'runBackgroundJobs');
     $m->invoke($app);
+    // main 26.1100: фоновые задания ядра в CLI оставляют глобальный $USER = null — вернуть того же пользователя
+    if (!\is_object($USER)) {
+        $USER = new \CUser();
+        $USER->Authorize($id > 0 ? $id : 1);
+    }
 }
 
 /** Тестовый сотрудник (без письма; приём из #12). Возвращает ID */

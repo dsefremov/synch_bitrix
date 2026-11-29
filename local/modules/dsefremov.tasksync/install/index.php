@@ -60,6 +60,8 @@ class dsefremov_tasksync extends CModule
     {
         CAgent::RemoveModuleAgents($this->MODULE_ID);
         CAdminNotify::DeleteByTag('dsefremov_tasksync_push_server');
+        CAdminNotify::DeleteByModule($this->MODULE_ID);
+        $this->UnInstallFiles();
         $this->UnInstallEvents();
         $this->UnInstallDB();
         ModuleManager::unRegisterModule($this->MODULE_ID);
@@ -101,6 +103,25 @@ class dsefremov_tasksync extends CModule
     public function InstallEvents(): bool
     {
         \Dsefremov\Tasksync\Bitrix\Install\PortalMigration::run();
+
+        return true;
+    }
+
+    /** Страницы админки (#31, #32): файлы-подключения в /bitrix/admin; их же ставит миграция (PortalMigration) */
+    public function InstallFiles(): bool
+    {
+        // без автозагрузки модуля (удаление из CLI или до includeModule) — класс подключается напрямую
+        require_once dirname(__DIR__) . '/lib/Bitrix/Admin/AdminFiles.php';
+        \Dsefremov\Tasksync\Bitrix\Admin\AdminFiles::install((string) $_SERVER['DOCUMENT_ROOT'], (string) getLocalPath('modules/' . $this->MODULE_ID));
+
+        return true;
+    }
+
+    public function UnInstallFiles(): bool
+    {
+        // без автозагрузки модуля (удаление из CLI или до includeModule) — класс подключается напрямую
+        require_once dirname(__DIR__) . '/lib/Bitrix/Admin/AdminFiles.php';
+        \Dsefremov\Tasksync\Bitrix\Admin\AdminFiles::uninstall((string) $_SERVER['DOCUMENT_ROOT']);
 
         return true;
     }

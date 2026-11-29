@@ -27,6 +27,9 @@ final class Events
         // файлы (#25): новая версия и переименование синхронизируемого файла
         ['disk', 'onAfterAddVersion', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterAddVersion'],
         ['disk', 'onAfterRenameObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onAfterRenameObject'],
+        // ADR-032: файл вложения в корзину и обратно
+        ['disk', 'onAfterMarkDeletedObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onObjectTrashed'],
+        ['disk', 'onAfterRestoreObject', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onObjectTrashed'],
         // склеенная версия (тот же автор в течение 5 минут) приходит без onAfterAddVersion — ORM-событие файла
         ['disk', '\\Bitrix\\Disk\\Internals\\File::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Disk\DiskEvents::class, 'onFileUpdate'],
         // вложение задачи сохраняется после OnTaskUpdate

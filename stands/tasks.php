@@ -18,6 +18,9 @@
 //   task_update {"fields":{"FILES":[имена файлов]}} — прикрепить к задаче; msg_post {"files":[имена]} — в сообщение
 //   file_limit {"mb":N} — лимит файла (max_file_size_mb)
 //   file_version {"name":..,"content":..|"size":байт} — новая версия файла Диска, как правка документа (событие onAfterAddVersion)
+//   attach_copy {"guid":задача,"from":задача-источник,"name":..} — как в UI: прикрепить уже прикреплённый к "from" файл;
+//                Диск 26.1800 делает копию (UserFieldManager::cloneUfValuesFromAttachedObject, ADR-032)
+//   file_trash {"id":ID файла Диска} — удалить файл на Диске в корзину, как в UI (File::markDeleted)
 //   cl_move {"guid":task,"title":..,"parent":"название"} — перенос пункта в другой чек-лист сохранением карточки (V2)
 //   acting_probe — 14 смен пользователя ActingUser::run без сессии (как приём от пира): обработчики
 //                  onRegenerateSessionId не растут, пользователь процесса восстановлен (регрессия: зависание приёма)
@@ -116,7 +119,7 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
 $forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
     $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
-    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run'] as $t) {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'file_lineage', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
@@ -138,7 +141,9 @@ switch ($action) {
         $p = bin2hex(random_bytes(10)) . 'Aa1!';
         $u = new CUser();
         $out['id'] = (int) $u->Add(['LOGIN' => $args['login'], 'EMAIL' => $args['email'] ?? '', 'XML_ID' => $args['xml_id'] ?? '', 'NAME' => $args['name'] ?? ucfirst((string) $args['login']),
-            'LAST_NAME' => $args['last_name'] ?? 'Тестов', 'ACTIVE' => ($args['active'] ?? true) ? 'Y' : 'N', 'PASSWORD' => $p, 'CONFIRM_PASSWORD' => $p]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
+            'LAST_NAME' => $args['last_name'] ?? 'Тестов', 'ACTIVE' => ($args['active'] ?? true) ? 'Y' : 'N', 'PASSWORD' => $p, 'CONFIRM_PASSWORD' => $p,
+            // сотрудник (подразделение), как на портале: im 26.1500 не пускает экстранет-пользователя без подразделения в чат задачи
+            'UF_DEPARTMENT' => [(int) ($args['department'] ?? 1)]]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
         break;
     case 'group_add':
         $subject = CSocNetGroupSubject::GetList(['SORT' => 'ASC'], [], false, false, ['ID'])->Fetch();
@@ -261,6 +266,29 @@ switch ($action) {
         });
         @unlink($tmp);
         break;
+    case 'attach_copy':
+        $to = $taskByGuid($args);
+        $from = $taskByGuid(['guid' => $args['from'] ?? '']);
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $att = \Bitrix\Main\Application::getConnection()->query(
+            "SELECT a.ID FROM b_disk_attached_object a JOIN b_disk_object o ON o.ID = a.OBJECT_ID WHERE a.MODULE_ID = 'tasks' AND a.ENTITY_ID = " . $from
+            . " AND o.NAME = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql((string) $args['name']) . "' ORDER BY a.ID DESC LIMIT 1",
+        )->fetch()['ID'] ?? exit("нет вложения {$args['name']}\n");
+        $manager = \Bitrix\Disk\Driver::getInstance()->getUserFieldManager();
+        $clone = $manager->cloneUfValuesFromAttachedObject([(int) $att], $uid) ?? exit('копия: ' . implode('; ', array_map(static fn($e) => $e->getMessage(), $manager->getErrors())) . "\n");
+        $copyId = (int) substr((string) ($clone[(int) $att] ?? exit("Диск не сделал копию\n")), 1);
+        $current = array_map(intval(...), array_column(\Bitrix\Main\Application::getConnection()->query(
+            "SELECT OBJECT_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND ENTITY_ID = " . $to . ' ORDER BY ID',
+        )->fetchAll(), 'OBJECT_ID'));
+        $run(static fn() => $gw->update($to, ['FILES' => array_merge($current, [$copyId])]));
+        $out['copy'] = $copyId;
+        break;
+    case 'file_trash':
+        $uid = $userId((string) ($args['as'] ?? 'admin'));
+        $run(static function () use ($args, $uid, &$out): void {
+            $out['ok'] = (bool) \Bitrix\Disk\File::loadById((int) $args['id'])?->markDeleted($uid);
+        });
+        break;
     case 'cl_move':
         $taskId = $taskByGuid($args);
         $item = $itemByTitle($taskId, (string) $args['title']);
@@ -306,7 +334,12 @@ switch ($action) {
         break;
     case 'dead': // только для стендов: исчерпанные попытки у замороженных записей outbox (как stub.php dead, ADR-012)
         $out['dead'] = [];
+        // {"type":"user"} — только записи этого типа (этап 6: потерянная зависимость задачи)
+        $deadType = isset($args['type']) ? (string) $args['type'] : null;
         foreach ($s->db->fetchAll("SELECT ID, LOWER(HEX(GUID)) AS H, ENTITY_TYPE FROM b_tasksync_outbox WHERE STATUS = 'pending' AND SEQ IS NOT NULL") as $row) {
+            if ($deadType !== null && $row['ENTITY_TYPE'] !== $deadType) {
+                continue;
+            }
             $status = $s->node->outbox->markRetry((int) $row['ID'], 'стенд: попытки исчерпаны (имитация)', $s->node->now(), new \Dsefremov\Tasksync\Queue\Backoff(maxAttempts: 1));
             if ($status === 'dead') {
                 $s->node->dirty->add(\Dsefremov\Tasksync\Guid\Uuid::fromBinary((string) hex2bin((string) $row['H'])), (string) $row['ENTITY_TYPE'], 'dead', $s->node->now());
@@ -315,8 +348,8 @@ switch ($action) {
             }
         }
         break;
-    case 'option': // опции догонки (#28, #29) — только из белого списка: {"name":"outbox_max_rows","value":"10"}
-        $allowed = ['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb'];
+    case 'option': // опции догонки и сверки (#28–#30) — только из белого списка: {"name":"outbox_max_rows","value":"10"}
+        $allowed = ['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb', 'reconcile_at', 'dependency_request_minutes'];
         if (!in_array($args['name'] ?? '', $allowed, true)) {
             fwrite(STDERR, 'option: допустимо ' . implode(', ', $allowed) . "\n");
             exit(1);
@@ -344,10 +377,19 @@ switch ($action) {
             $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
         }
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
-        foreach (['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb'] as $name) {
+        foreach (['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb', 'reconcile_at', 'dependency_request_minutes'] as $name) {
             \Bitrix\Main\Config\Option::delete('dsefremov.tasksync', ['name' => $name]);
         }
         $forget($s->db, $s->node->epochMarker);
+        break;
+    case 'raw_title': // этап 6: правка названия задачи напрямую в БД, в обход событий (расхождение для сверки): {"guid","title"}
+        $id = $taskByGuid($args);
+        \Bitrix\Main\Application::getConnection()->queryExecute('UPDATE b_tasks SET TITLE = \'' . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql((string) $args['title']) . '\' WHERE ID = ' . $id);
+        if (class_exists(\Bitrix\Tasks\Internals\Registry\TaskRegistry::class) && method_exists(\Bitrix\Tasks\Internals\Registry\TaskRegistry::class, 'drop')) {
+            \Bitrix\Tasks\Internals\Registry\TaskRegistry::getInstance()->drop($id);
+        }
+        $GLOBALS['CACHE_MANAGER']->ClearByTag('tasks_' . $id);
+        $out['raw_title'] = $id;
         break;
     case 'forget': // «модуль только что поставлен на портал с данными»: таблицы модуля пусты, данные портала — на месте
         $forget($s->db, $s->node->epochMarker);
@@ -403,5 +445,8 @@ $out['pair'] = [];
 foreach ($db->fetchAll("SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME IN ('restore_epoch', 'resync_required', 'resync_dry_run_at', 'out_seq', 'outbox_warned') OR NAME LIKE 'applied_seq%' OR NAME LIKE 'peer_acked_seq%' OR NAME LIKE 'peer_restore_epoch%'") as $c) {
     $out['pair'][$c['NAME']] = (int) $c['VALUE'];
 }
+// этап 6: прогоны сверки/пересинхронизации и ожидающие зависимость
+$out['runs'] = (new \Dsefremov\Tasksync\Sync\RunLog($db))->recent(10);
+$out['inbox_parked'] = $db->fetchAll("SELECT EVENT_ID, ENTITY_TYPE, LOWER(HEX(GUID)) AS GUID, PARKED_SINCE, REQUESTED_AT FROM b_tasksync_inbox WHERE STATUS = 'parked'");
 $out['registry'] = $db->fetchAll("SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE FROM b_tasksync_guid ORDER BY ID");
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";

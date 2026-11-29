@@ -29,6 +29,19 @@ final class SqlCursorStore
         });
     }
 
+    /** @return array<array-key, int> курсоры с именем, начинающимся с $prefix (имя без префикса => значение) */
+    public function withPrefix(string $prefix): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME LIKE ?', [$prefix . '%']) as $row) {
+            if (str_starts_with((string) $row['NAME'], $prefix)) {
+                $out[substr((string) $row['NAME'], \strlen($prefix))] = (int) $row['VALUE'];
+            }
+        }
+
+        return $out;
+    }
+
     /** Следующее значение счётчика (вызывать внутри транзакции вызывающего) */
     public function next(string $name): int
     {

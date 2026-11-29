@@ -17,8 +17,8 @@ FAILS=0
 check() { if python3 -c "import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if ($3) else 1)" "$1" "$2"; then echo "OK: $4"; else echo "FAIL: $4"; FAILS=$((FAILS+1)); fi; }
 
 step "0. Воркер cron на $B снят; выгрузка данных модуля $B"
-$DOCKER exec -u root ${B}_cron rm -f /etc/periodic/1min/tasksync
-while $DOCKER exec ${B}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+$DOCKER exec -u root ${B}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+while $DOCKER exec ${B}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 mig $B export > "$KEEP/data-$B.json"; cp "$KEEP/data-$B.json" "$TMP/data.json"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('b_tasksync_guid') else 'реестр $B пуст: сначала e2e-tasks/e2e-entities')" "$TMP/data.json"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print({t[11:]: len(r) for t, r in d.items()})" "$TMP/data.json"

@@ -4,6 +4,7 @@
 # решения, остальное расходится в обе стороны без дублей; повтор всех фаз ничего не меняет.
 #   DOCKER="sudo docker" stands/e2e-initial.sh 2>&1 | tee e2e-initial.log
 set -euo pipefail
+shopt -s lastpipe  # провал okj в конвейере учитывается в ИТОГ
 cd "$(dirname "$0")"
 DOCKER=${DOCKER:-docker}; export DOCKER
 A=b24a; B=b24b
@@ -28,8 +29,8 @@ counts() { t "$1" state | q "(len(d['registry']), len(d['outbox']), len(d['confl
 
 step "0. Чистое состояние; фоновый воркер cron снят на время сценария"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
-    while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null' EXIT
 for s in $A $B; do t $s reset | q "(d['node'], len(d['tasks']))"; done
@@ -106,6 +107,14 @@ ok "$B: неоднозначные — без GUID, на решении" $B "len
 
 step "5. Синхронизация после baseline"
 for i in 1 2 3 4; do work $A | tail -1; work $B | tail -1; done
+# первичная выгрузка берёт все файлы портала, на долгоживущем стенде их десятки (в т. ч. по 60 МБ):
+# докачка (b_tasksync_file_job) идёт порциями за проход — дожидаемся её, иначе шаг 6 увидит новые файлы
+for s in $A $B; do
+    for _ in $(seq 40); do
+        [ "$(t $s state | q "len([j for j in d['file_jobs'] if j['STATUS']=='pending'])")" = 0 ] && break
+        work $s >/dev/null 2>&1 || true
+    done
+done
 echo "$A: $(titles $A)"; echo "$B: $(titles $B)"
 ok "$A: свои 5 + «только Б», без дублей" $A "sorted(x['TITLE'] for x in $TS)==['TS: дубль','TS: отчёт (только A)','TS: подзадача','TS: сервер','TS: только Б']"
 ok "$B: свои 6 + «отчёт», копии «дубля» A нет" $B "sorted(x['TITLE'] for x in $TS)==['TS: дубль','TS: дубль','TS: отчёт (только A)','TS: подзадача','TS: сервер','TS: только Б']"

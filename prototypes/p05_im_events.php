@@ -63,7 +63,9 @@ probe_take();
 $msg2 = send($chatId, 'Сообщение, которое прочитают');
 flush_jobs();
 probe_take();
-(new \Bitrix\Im\V2\Message\ReadService($u2))->readTo(new Message($msg2));
+$read = new \Bitrix\Im\V2\Message\ReadService($u2);
+// im 26.1500: readTo() убран — «прочитать до» заменяет readAllInChat (сообщение последнее в чате)
+method_exists($read, 'readTo') ? $read->readTo(new Message($msg2)) : $read->readAllInChat($chatId);
 $USER->Authorize(1);
 $del2 = (new DeleteService(new MessageCollection([$msg2])))->delete();
 flush_jobs();

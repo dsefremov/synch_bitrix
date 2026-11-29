@@ -39,11 +39,15 @@ final class Node
     public readonly SqlDirtyList $dirty;
     public readonly SqlFileJobs $fileJobs;
     public readonly SqlOwnerStore $owners;
+    /** происхождение файлов Диска (ADR-032): копия при прикреплении получает GUID исходника */
+    public readonly \Dsefremov\Tasksync\State\SqlFileLineage $fileLineage;
     public readonly \Dsefremov\Tasksync\Initial\SqlInitialStore $initial;
     /** срок хранения и лимит outbox (#28); портал задаёт из опций модуля */
     public \Dsefremov\Tasksync\Queue\OutboxLimits $limits;
     /** метка эпохи вне БД (#29): портал — файл в upload; null — только обнаружение пиром */
     public ?EpochMarker $epochMarker = null;
+    /** через сколько секунд ожидания зависимости получатель запрашивает её у пира (#28; опция dependency_request_minutes) */
+    public int $dependencyRequestAfter = DependencyRequests::DEFAULT_AFTER_SECONDS;
     /** @var list<string> сигналы этого процесса (для вывода CLI и журнала портала) */
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
@@ -68,6 +72,7 @@ final class Node
         $this->state = new SqlStateStore($db);
         $this->sets = new SqlSetStore($db);
         $this->owners = new SqlOwnerStore($db);
+        $this->fileLineage = new \Dsefremov\Tasksync\State\SqlFileLineage($db);
         $this->initial = new \Dsefremov\Tasksync\Initial\SqlInitialStore($db);
         $this->cursors = new SqlCursorStore($db);
         $this->outbox = new SqlOutbox($db);

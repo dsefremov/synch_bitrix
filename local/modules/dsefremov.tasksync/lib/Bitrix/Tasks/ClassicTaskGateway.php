@@ -137,22 +137,26 @@ final class ClassicTaskGateway implements TaskGateway
     }
 
     /**
-     * Вложения задачи (#25): ID вложения (b_disk_attached_object) → ID файла Диска
+     * Вложения задачи (#25): ID вложения (b_disk_attached_object) → ID файла Диска. Файл в корзине Диска
+     * (ADR-032: «удалить» в UI) вложением не считается — его строка остаётся у ядра до очистки корзины.
      *
      * @return array<int, int>
      */
-    private static function attached(int $taskId): array
+    private static function attached(int $taskId, bool $trashed = false): array
     {
         $out = [];
         if ($taskId <= 0) {
             return $out;
         }
         $rows = \Bitrix\Main\Application::getConnection()->query(
-            "SELECT ID, OBJECT_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND ENTITY_ID = " . $taskId
-            . " AND ENTITY_TYPE = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql(\Bitrix\Tasks\Integration\Disk\Connector\Task::class) . "' ORDER BY ID",
+            'SELECT a.ID, a.OBJECT_ID, COALESCE(o.DELETED_TYPE, 0) AS DELETED_TYPE FROM b_disk_attached_object a LEFT JOIN b_disk_object o ON o.ID = a.OBJECT_ID'
+            . " WHERE a.MODULE_ID = 'tasks' AND a.ENTITY_ID = " . $taskId
+            . " AND a.ENTITY_TYPE = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql(\Bitrix\Tasks\Integration\Disk\Connector\Task::class) . "' ORDER BY a.ID",
         )->fetchAll();
         foreach ($rows as $r) {
-            $out[(int) $r['ID']] = (int) $r['OBJECT_ID'];
+            if (((int) $r['DELETED_TYPE'] !== 0) === $trashed) {
+                $out[(int) $r['ID']] = (int) $r['OBJECT_ID'];
+            }
         }
 
         return $out;
@@ -160,7 +164,8 @@ final class ClassicTaskGateway implements TaskGateway
 
     /**
      * Список файлов Диска → значение UF_TASK_WEBDAV_FILES: уже прикреплённые — ID вложения, новые — n<ID файла>;
-     * отсутствующие в списке открепляются (файл на Диске остаётся, ARCH 3.7)
+     * отсутствующие в списке открепляются (файл на Диске остаётся, ARCH 3.7). Вложения с файлом в корзине
+     * сохраняются как есть: восстановление из корзины вернёт их в задачу (ADR-032).
      *
      * @param list<int> $fileIds
      *
@@ -172,6 +177,9 @@ final class ClassicTaskGateway implements TaskGateway
         $out = [];
         foreach (array_unique($fileIds) as $fileId) {
             $out[] = isset($byFile[$fileId]) ? $byFile[$fileId] : 'n' . $fileId;
+        }
+        foreach (array_keys(self::attached($taskId, true)) as $attachedId) {
+            $out[] = $attachedId;
         }
 
         return $out;

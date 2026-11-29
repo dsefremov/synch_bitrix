@@ -1,6 +1,7 @@
 DROP TABLE IF EXISTS b_tasksync_initial_run;
 DROP TABLE IF EXISTS b_tasksync_match_candidate;
 DROP TABLE IF EXISTS b_tasksync_stamp_progress;
+DROP TABLE IF EXISTS b_tasksync_file_lineage;
 DROP TABLE IF EXISTS b_tasksync_file_job;
 DROP TABLE IF EXISTS b_tasksync_set_state;
 DROP TABLE IF EXISTS b_tasksync_owner;
@@ -10,6 +11,7 @@ DROP TABLE IF EXISTS b_tasksync_cursor;
 DROP TABLE IF EXISTS b_tasksync_nonce;
 DROP TABLE IF EXISTS b_tasksync_conflict_log;
 DROP TABLE IF EXISTS b_tasksync_inbox;
+DROP TABLE IF EXISTS b_tasksync_run;
 DROP TABLE IF EXISTS b_tasksync_outbox;
 DROP TABLE IF EXISTS b_tasksync_field_state;
 DROP TABLE IF EXISTS b_tasksync_state;

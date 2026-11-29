@@ -19,7 +19,7 @@ use Dsefremov\Tasksync\Sync\SyncContext;
  * joinVersion) без onAfterAddVersion — поэтому содержимое ловит ещё ORM FileTable::OnAfterUpdate по FILE_ID
  * (проверено на стендах, ревью этапа 3, п. 13); лишние срабатывания отсекает отпечаток снимка.
  * Файлы, о которых модуль не знает, не трогаем — они попадут в синхронизацию, когда их прикрепят к задаче
- * или сообщению.
+ * или сообщению. Правка копии, которую Диск сделал при прикреплении (ADR-032), не синхронизируется, пока GUID у исходника.
  */
 final class DiskEvents
 {
@@ -77,6 +77,25 @@ final class DiskEvents
         }
     }
 
+    /**
+     * disk:onAfterMarkDeletedObject / onAfterRestoreObject (ADR-032): файл ушёл в корзину или вернулся — у задач,
+     * к которым он прикреплён, сменились вложения (вложение у ядра остаётся до очистки корзины)
+     */
+    public static function onObjectTrashed(mixed $event): void
+    {
+        $object = $event instanceof Event ? $event->getParameter(0) : $event;
+        if (!$object instanceof \Bitrix\Disk\File) {
+            return;
+        }
+        $rows = \Bitrix\Main\Application::getConnection()->query(
+            "SELECT DISTINCT ENTITY_ID FROM b_disk_attached_object WHERE MODULE_ID = 'tasks' AND OBJECT_ID = " . (int) $object->getId()
+            . " AND ENTITY_TYPE = '" . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql(\Bitrix\Tasks\Integration\Disk\Connector\Task::class) . "'",
+        )->fetchAll();
+        foreach ($rows as $r) {
+            self::onAttachedObjectAdd(new Event('disk', 'trash', ['fields' => ['MODULE_ID' => 'tasks', 'ENTITY_TYPE' => \Bitrix\Tasks\Integration\Disk\Connector\Task::class, 'ENTITY_ID' => (int) $r['ENTITY_ID']]]));
+        }
+    }
+
     /** @var array<int, int> вложение → задача (между OnDelete и OnAfterDelete строки уже нет) */
     private static array $detaching = [];
 
@@ -113,9 +132,13 @@ final class DiskEvents
         }
         try {
             $f = ServiceFactory::get();
-            if ($f->node->handlers->has(FileHandler::TYPE) && $f->node->registry->findByLocal(FileHandler::TYPE, $fileId) !== null) {
-                $f->recorder->onLocalChange(FileHandler::TYPE, $fileId, Envelope::OP_UPSERT);
+            if (!$f->node->handlers->has(FileHandler::TYPE)) {
+                return;
             }
+            if ($f->node->registry->findByLocal(FileHandler::TYPE, $fileId) === null) {
+                return; // и копии (ADR-032): ORM File::OnAfterUpdate приходит и при создании копии Диском — это не правка
+            }
+            $f->recorder->onLocalChange(FileHandler::TYPE, $fileId, Envelope::OP_UPSERT);
         } catch (\Throwable $e) {
             AddMessage2Log(sprintf('[tasksync] файл %d: %s', $fileId, $e->getMessage()), Module::ID);
         }

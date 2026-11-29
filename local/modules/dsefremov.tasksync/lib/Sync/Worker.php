@@ -97,7 +97,7 @@ final class Worker
         if ($caught > 0) {
             $this->log[] = sprintf('уровень 1: текущее состояние %d сущностей поставлено в outbox', $caught);
         }
-        // получатель: событие ждёт зависимость дольше 10 минут — запросить её у пира (ARCH 3.13.4)
+        // получатель: событие ждёт зависимость дольше dependency_request_minutes (10 мин по умолчанию) — запросить её у пира (ARCH 3.13.4)
         $requested = (new DependencyRequests($this->node, $this->client))->run();
         if ($requested > 0) {
             $this->log[] = sprintf('запрошено у пира недостающих зависимостей: %d', $requested);

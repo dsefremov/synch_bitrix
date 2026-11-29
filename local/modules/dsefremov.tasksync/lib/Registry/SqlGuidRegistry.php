@@ -187,7 +187,7 @@ final class SqlGuidRegistry implements GuidRegistry
             $old = self::hex($oldGuid);
             $new = self::hex($canonicalGuid);
             $this->db->execute('UPDATE b_tasksync_guid SET GUID = UNHEX(?) WHERE GUID = UNHEX(?)', [$new, $old]);
-            foreach (['b_tasksync_state', 'b_tasksync_field_state', 'b_tasksync_set_state', 'b_tasksync_dirty'] as $table) {
+            foreach (['b_tasksync_state', 'b_tasksync_field_state', 'b_tasksync_set_state', 'b_tasksync_dirty', 'b_tasksync_file_lineage'] as $table) {
                 $this->db->execute('DELETE FROM ' . $table . ' WHERE GUID = UNHEX(?)', [$new]);
                 $this->db->execute('UPDATE ' . $table . ' SET GUID = UNHEX(?) WHERE GUID = UNHEX(?)', [$new, $old]);
             }

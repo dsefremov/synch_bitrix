@@ -20,7 +20,7 @@ final class SqlSignalLog
     public const OUTBOX_NEAR_LIMIT = 'outbox_near_limit';
     /** записи outbox сверх срока/лимита переведены на уровень 1 (список «грязных» GUID) */
     public const OUTBOX_OVERFLOW = 'outbox_overflow';
-    /** получатель запросил у пира зависимость, которой ждёт дольше 10 минут (ARCH 3.13.4) */
+    /** получатель запросил у пира зависимость, которой ждёт дольше dependency_request_minutes (по умолчанию 10 минут) (ARCH 3.13.4) */
     public const DEPENDENCY_REQUESTED = 'dependency_requested';
     /** пара ждёт полной пересинхронизации (#29, ARCH 3.13.7) */
     public const RESYNC_REQUIRED = 'resync_required';
@@ -28,6 +28,10 @@ final class SqlSignalLog
     public const RESTORE_DETECTED = 'restore_detected';
     /** полная пересинхронизация применена (отчёт) */
     public const RESYNC_DONE = 'resync_done';
+    /** отказ подписанному запросу (подпись, nonce, время, IP) — не чаще раза в 10 минут (ARCH 3.13.8) */
+    public const AUTH_FAILED = 'auth_failed';
+    /** сверка по хэшам нашла расхождения (#30) */
+    public const RECONCILE_DIFF = 'reconcile_diff';
     public const GAP_RECEIVED = 'gap_received';
     public const PRIMARY_MISMATCH = 'primary_node_mismatch';
     public const WAITING_DEP = 'waiting_dep';
@@ -60,6 +64,21 @@ final class SqlSignalLog
             . ' ORDER BY ID DESC LIMIT ' . max(1, $limit);
         $out = [];
         foreach ($this->db->fetchAll($sql, $code === null ? [] : [$code]) as $row) {
+            $out[] = ['code' => (string) $row['CODE'], 'level' => (string) $row['LEVEL'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Сигналы не старше $since (новые первыми) — для алертов
+     *
+     * @return list<array{code: string, level: string, message: string, at: int}>
+     */
+    public function since(int $since, int $limit = 500): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT CODE, LEVEL, MESSAGE, CREATED_AT FROM b_tasksync_signal WHERE CREATED_AT >= ? ORDER BY ID DESC LIMIT ' . max(1, $limit), [$since]) as $row) {
             $out[] = ['code' => (string) $row['CODE'], 'level' => (string) $row['LEVEL'], 'message' => (string) $row['MESSAGE'], 'at' => (int) $row['CREATED_AT']];
         }
 

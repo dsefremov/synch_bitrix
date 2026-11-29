@@ -21,6 +21,8 @@ ips() { # IP контейнеров php и cron стенда в сети b24sync
 write() { # write <self> <peer>
     local self=$1 peer=$2 keys="" allowed=""
     for f in "$DIR"/*.secret; do
+        # только ключи HMAC в формате pair.sh (64 hex); прочие *.secret в каталоге (лицензия Битрикс и т.п.) не трогаем
+        grep -qxE '[0-9a-f]{64}' "$f" || continue
         keys+="                '$(basename "$f" .secret)' => '$(cat "$f")',"$'\n'
     done
     for ip in $(ips "$peer"); do allowed+="'$ip/32', "; done
@@ -45,7 +47,7 @@ $keys            ],
     ],
 ];
 PHP
-    echo "$self: .settings_extra.php записан (пир $peer, ключи: $(ls "$DIR" | sed 's/\.secret//' | tr '\n' ' '), подпись: $SIGN_KEY, IP пира: $allowed)"
+    echo "$self: .settings_extra.php записан (пир $peer, ключи: $(for f in "$DIR"/*.secret; do grep -qxE '[0-9a-f]{64}' "$f" && basename "$f" .secret; done | tr '\n' ' '), подпись: $SIGN_KEY, IP пира: $allowed)"
 }
 write "$A" "$B"
 write "$B" "$A"

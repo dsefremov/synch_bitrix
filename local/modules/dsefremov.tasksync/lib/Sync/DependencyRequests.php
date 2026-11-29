@@ -9,13 +9,14 @@ use Dsefremov\Tasksync\Transport\PeerClient;
 
 /**
  * Получатель сам запрашивает недостающую зависимость (#28, ARCH.md 3.13.4): событие ждёт (parked) дольше
- * 10 минут — GUID зависимостей, которых нет в реестре, уходят пиру действием request. Пир ставит их в свой
+ * dependency_request_minutes (по умолчанию 10 минут, опция модуля) — GUID зависимостей, которых нет в реестре, уходят пиру действием request. Пир ставит их в свой
  * список «грязных» (requested), и текущее состояние приходит обычным потоком с seq (а не снимком вне потока:
- * водяные знаки и порядок не ломаются). Повтор запроса — не чаще раза в 10 минут.
+ * водяные знаки и порядок не ломаются). Повтор запроса — не чаще того же интервала.
  */
 final class DependencyRequests
 {
-    public const AFTER_SECONDS = 600;
+    /** интервал по умолчанию; на узле — Node::$dependencyRequestAfter (опция dependency_request_minutes) */
+    public const DEFAULT_AFTER_SECONDS = 600;
 
     public function __construct(private readonly Node $node, private readonly PeerClient $client) {}
 
@@ -23,7 +24,8 @@ final class DependencyRequests
     public function run(): int
     {
         $now = $this->node->now();
-        $rows = $this->node->inbox->parkedOverdue($now - self::AFTER_SECONDS, $now - self::AFTER_SECONDS);
+        $after = max(60, $this->node->dependencyRequestAfter);
+        $rows = $this->node->inbox->parkedOverdue($now - $after, $now - $after);
         $guids = [];
         foreach ($rows as $row) {
             foreach ($row['waiting_for'] as $guid) {
@@ -41,7 +43,7 @@ final class DependencyRequests
             return 0;
         }
         $this->node->inbox->markRequested(array_column($rows, 'id'), $now);
-        $this->node->signal(SqlSignalLog::DEPENDENCY_REQUESTED, sprintf('событие ждёт зависимость дольше 10 минут — запрошено у %s: %s', $this->node->peerNodeId, implode(', ', $list)));
+        $this->node->signal(SqlSignalLog::DEPENDENCY_REQUESTED, sprintf('событие ждёт зависимость дольше %d мин — запрошено у %s: %s', intdiv($after, 60), $this->node->peerNodeId, implode(', ', $list)));
 
         return \count($list);
     }

@@ -386,4 +386,102 @@ final class FileSyncTest extends TestCase
         $other = CurlPeerClient::PATH . 'file&' . http_build_query(['guid' => '7d0a1c2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d', 'exp' => (string) ($now + 60)]);
         self::assertSame(404, $endpoint->handle('file', 'GET', $other, $signed($other), '', '10.10.10.5', true, $now)['status']);
     }
+    /** @return list<int> */
+    private function taskFiles(TestNode $n, int $taskId): array
+    {
+        $ids = [];
+        foreach ((array) $n->tasks->rows[$taskId]['FILES'] as $id) {
+            $ids[] = \is_int($id) ? $id : 0;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * ADR-032 (e2e-entities #25 шаг 10): Диск 26.1800 при прикреплении уже прикреплённого файла к другой задаче
+     * делает копию (новый ID файла), а «Загруженные файлы» исходника потом стирает. Копия — по происхождению на
+     * Диске — получает GUID исходника; открепление, повторное прикрепление доходят в обе стороны, исходник во
+     * второй задаче не трогается.
+     */
+    public function testDiskCopyOnAttachKeepsSourceGuidAndDetachReachesBothWays(): void
+    {
+        $f = $this->p->a->files->upload('смета.txt', 'итого 100500 руб.');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$f]]);
+        $this->p->sync();
+        $fileB = $this->filesB()[0];
+        $task2 = $this->p->a->tasks->add(['TITLE' => 'вторая', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $this->ivanA]);
+        $this->p->sync();
+        $task2B = (int) $this->p->b->localIdOf($this->p->a->guidOf($task2, TaskHandler::TYPE));
+
+        // прикрепление ко второй задаче на A: Диск делает копию
+        $copy = $this->p->a->files->copy($f, 'user');
+        $this->p->a->tasks->update($task2, ['FILES' => [$copy]]);
+        $this->p->sync();
+        self::assertSame([$fileB], $this->taskFiles($this->p->b, $task2B), 'на B вторая задача — тот же файл');
+        // первую задачу переприкрепили копией копии, исходник ядро стёрло
+        $this->p->advance(5);
+        // (копия копии в «Загруженных», её копия в чате задачи с именем «смета (1).txt»; к задаче — копия из чата)
+        $copy2 = $this->p->a->files->copy($copy, 'user');
+        $chatCopy = $this->p->a->files->copy($copy2);
+        $this->p->a->files->rename($chatCopy, 'смета (1).txt');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$chatCopy]]);
+        $this->p->a->files->delete($f);
+        $this->p->sync();
+        self::assertSame(['смета.txt=итого 100500 руб.'], $this->attachedOnB(), 'GUID перешёл на копию с прежним именем — у B без переименования');
+        self::assertSame(1, self::fileGuids($this->p->a), 'на A один GUID у исходника и копий');
+        self::assertSame(1, self::fileGuids($this->p->b));
+        self::assertSame([$fileB], $this->filesB(), 'первая задача на B — тот же файл');
+        self::assertSame(1, $this->p->toA->downloads, 'содержимое качали один раз');
+
+        // прикрепление на A → открепление на B
+        $this->p->advance(5);
+        $this->p->b->tasks->update($task2B, ['FILES' => []]);
+        $this->p->sync();
+        self::assertSame([], $this->taskFiles($this->p->a, $task2), 'открепление копии с B дошло до A');
+        self::assertSame([$chatCopy], $this->taskFiles($this->p->a, $this->taskA), 'первая задача на A не тронута');
+
+        // прикрепление на B → открепление на A
+        $this->p->advance(5);
+        $this->p->b->tasks->update($task2B, ['FILES' => [$fileB]]);
+        $this->p->sync();
+        self::assertCount(1, $this->taskFiles($this->p->a, $task2), 'повторное прикрепление с B дошло до A');
+        self::assertSame($this->p->a->files->content($copy2), $this->p->a->files->content($this->taskFiles($this->p->a, $task2)[0]));
+        self::assertSame(1, self::fileGuids($this->p->a));
+        $this->p->advance(5);
+        $this->p->a->tasks->update($task2, ['FILES' => []]);
+        $this->p->sync();
+        self::assertSame([], $this->taskFiles($this->p->b, $task2B), 'открепление на A дошло до B');
+        self::assertSame([$fileB], $this->filesB(), 'первая задача на B не тронута');
+        self::assertSame(1, self::fileGuids($this->p->a));
+        self::assertSame(1, self::fileGuids($this->p->b));
+        self::assertSame([], $this->p->a->node->db->fetchAll("SELECT ID FROM b_tasksync_outbox WHERE STATUS IN ('failed', 'dead')"));
+    }
+
+    /** ADR-032: признак копии — происхождение на Диске, а не имя или содержимое (исходник успели изменить); не копия — свой GUID */
+    public function testDiskCopyFoundByLineageNotByNameOrContent(): void
+    {
+        $f = $this->p->a->files->upload('план.txt', 'v1');
+        $this->p->a->tasks->update($this->taskA, ['FILES' => [$f]]);
+        $this->p->sync();
+        $copy = $this->p->a->files->copy($f, 'user');
+        $this->p->a->files->rename($copy, 'другое имя.txt');
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ts');
+        file_put_contents($tmp, 'v2 — исходник правили после копии');
+        $this->p->a->files->replaceContent($f, $tmp);
+        unlink($tmp);
+        $this->p->a->recorder->onLocalChange(FileHandler::TYPE, $f, 'upsert');
+        $this->p->sync();
+
+        $task2 = $this->p->a->tasks->add(['TITLE' => 'вторая', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $this->ivanA, 'FILES' => [$copy]]);
+        $this->p->sync();
+        self::assertSame(1, self::fileGuids($this->p->a), 'копия — GUID исходника');
+        $task2B = (int) $this->p->b->localIdOf($this->p->a->guidOf($task2, TaskHandler::TYPE));
+        self::assertSame($this->filesB(), $this->taskFiles($this->p->b, $task2B));
+
+        // отдельно загруженный файл (не копия) — своя линия, свой GUID
+        $other = $this->p->a->files->upload('план.txt', 'отдельный файл');
+        $this->p->a->tasks->update($task2, ['FILES' => [$copy, $other]]);
+        $this->p->sync();
+        self::assertSame(2, self::fileGuids($this->p->a));
+    }
 }

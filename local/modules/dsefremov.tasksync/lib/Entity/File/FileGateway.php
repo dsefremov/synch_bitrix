@@ -25,4 +25,21 @@ interface FileGateway
 
     /** Новая версия содержимого */
     public function replaceContent(int $fileId, string $tmpPath): void;
+
+    /**
+     * Ключи линии файла (ADR-032): корневые b_file всех его версий — b_file_duplicate.ORIGINAL_ID, иначе сам
+     * FILE_ID. Копия Диска (File::copyTo → CFile::CloneFile → CFile::AddDuplicate) делит их с исходником.
+     *
+     * @return list<int>
+     */
+    public function lineage(int $fileId): array;
+
+    /**
+     * Живые файлы Диска, текущее содержимое которых — из этих линий
+     *
+     * @param list<int> $keys
+     *
+     * @return list<int>
+     */
+    public function byLineage(array $keys): array;
 }

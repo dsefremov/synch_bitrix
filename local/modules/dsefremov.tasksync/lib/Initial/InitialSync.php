@@ -326,6 +326,29 @@ final class InitialSync
     }
 
     /**
+     * Массовое «все разными» (ARCH 3.12.6; в админке — с подтверждением): открытые и отложенные пары типа (или всех
+     * типов) — distinct, затем сопоставление один раз на тип.
+     *
+     * @return array{decided: int, match: array<string, mixed>}
+     */
+    public function resolveAllDistinct(?string $type = null): array
+    {
+        $types = [];
+        $now = $this->node->now();
+        foreach ([SqlInitialStore::OPEN, SqlInitialStore::DEFER] as $status) {
+            foreach ($this->node->initial->candidates($status) as $c) {
+                if ($type !== null && $c['type'] !== $type) {
+                    continue;
+                }
+                $this->node->initial->decide($c['type'], $c['peer_guid'], SqlInitialStore::DISTINCT, null, $now);
+                $types[$c['type']] = ($types[$c['type']] ?? 0) + 1;
+            }
+        }
+
+        return ['decided' => array_sum($types), 'match' => $types === [] ? [] : $this->match(false, array_keys($types))];
+    }
+
+    /**
      * Базовая точка: снимок реестра (число и хеш GUID по типам), снятие паузы. Стенд 1 — после готовности
      * стенда 2; повтор возвращает сохранённую точку.
      *

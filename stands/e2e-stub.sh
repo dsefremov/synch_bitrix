@@ -15,8 +15,8 @@ work() { ./worker.sh "$1" "${@:2}"; }
 
 step "0. Чистое состояние, заглушка включена; фоновый воркер cron на время сценария снят (иначе он сам доставит)"
 for s in $A $B; do
-    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync
-    while $DOCKER exec ${s}_cron pgrep -f cli/worker.php >/dev/null; do sleep 2; done
+    $DOCKER exec -u root ${s}_cron rm -f /etc/periodic/1min/tasksync /etc/periodic/1min/tasksync-reconcile /etc/periodic/1min/bitrix-agents
+    while $DOCKER exec ${s}_cron pgrep -f 'cli/(worker|reconcile).php|php_interface/cron_events.php' >/dev/null; do sleep 2; done
 done
 trap './cron.sh $A $B >/dev/null' EXIT
 for s in $A $B; do st $s reset >/dev/null; done

@@ -174,6 +174,17 @@ CREATE TABLE IF NOT EXISTS b_tasksync_owner (
     KEY ix_tasksync_owner (ENTITY_TYPE, OWNER_ID)
 );
 
+-- Происхождение файлов (ADR-032): ключ линии — корневой b_file (b_file_duplicate.ORIGINAL_ID или свой FILE_ID)
+-- версий файла Диска. Копия Диска (File::copyTo → CFile::CloneFile → AddDuplicate) делит ключ с исходником,
+-- поэтому получает его GUID; запись переживает физическое удаление исходника.
+CREATE TABLE IF NOT EXISTS b_tasksync_file_lineage (
+    LINEAGE_KEY BIGINT UNSIGNED NOT NULL,
+    GUID BINARY(16) NOT NULL,
+    CREATED_AT INT UNSIGNED NOT NULL,
+    PRIMARY KEY (LINEAGE_KEY, GUID),
+    KEY ix_tasksync_file_lineage_guid (GUID)
+);
+
 -- Очередь скачивания содержимого файлов (ADR-022): конверт файла применяется без содержимого, скачивание —
 -- после коммита воркером получателя (поток во временный файл, sha256, затем вложение). Один GUID — одна строка;
 -- LOCAL_ID задан — новая версия содержимого уже известного файла. pending → (готово: строка удаляется) | dead.
@@ -232,4 +243,21 @@ CREATE TABLE IF NOT EXISTS b_tasksync_initial_run (
     FINISHED_AT INT UNSIGNED NOT NULL,
     PRIMARY KEY (ID),
     KEY ix_tasksync_initial_run_phase (PHASE, ID)
+);
+
+-- Прогоны сверки и пересинхронизации (#30, ARCH 3.13.7 п. 4): вид (reconcile, resync), dry-run, итог, число
+-- расхождений, отчёт JSON (по типам), длительность; журнал для админки
+CREATE TABLE IF NOT EXISTS b_tasksync_run (
+    ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    KIND VARCHAR(16) NOT NULL,
+    TRIGGERED_BY VARCHAR(16) NOT NULL,
+    DRY_RUN TINYINT NOT NULL DEFAULT 0,
+    STATUS VARCHAR(16) NOT NULL,
+    DIFFER INT UNSIGNED NOT NULL DEFAULT 0,
+    REPORT MEDIUMTEXT NULL,
+    ERROR TEXT NULL,
+    STARTED_AT INT UNSIGNED NOT NULL,
+    FINISHED_AT INT UNSIGNED NULL,
+    PRIMARY KEY (ID),
+    KEY ix_tasksync_run_kind (KIND, ID)
 );
