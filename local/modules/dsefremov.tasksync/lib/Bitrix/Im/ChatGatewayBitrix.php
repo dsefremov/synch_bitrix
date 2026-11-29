@@ -21,6 +21,11 @@ use Dsefremov\Tasksync\Entity\Chat\ChatGateway;
  */
 final class ChatGatewayBitrix implements ChatGateway
 {
+    /**
+     * @param (\Closure(string): void)|null $log строка журнала (от чьего имени создана копия файла в чате)
+     */
+    public function __construct(private readonly ?\Closure $log = null) {}
+
     public const MARKER = 'TASKSYNC_GUID';
 
     public function get(int $messageId): ?array
@@ -76,11 +81,28 @@ final class ChatGatewayBitrix implements ChatGateway
         foreach ($fileIds as $fileId) {
             // нет прав автора на папку модуля (не сотрудник) — копия от системного пользователя: файл уже
             // прошёл проверку прав на стенде автора (как откат на администратора в шлюзе задач, ADR-018)
-            $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, $authorId) ?: \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, 0);
+            $asUser = $authorId;
+            $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, $authorId);
+            if (!$copy instanceof \Bitrix\Disk\File) {
+                $asUser = 0;
+                $copy = \CIMDisk::SaveFromLocalDisk($chatId, $fileId, false, 0);
+            }
             if (!$copy instanceof \Bitrix\Disk\File) {
                 throw new \RuntimeException(sprintf('файл #%d не скопирован в чат задачи #%d', $fileId, $taskId));
             }
             $copies[] = (int) $copy->getId();
+            if ($this->log !== null) {
+                ($this->log)(sprintf(
+                    'копия файла Диска #%d → #%d в чат задачи #%d (сообщение %s) создана от %s',
+                    $fileId,
+                    (int) $copy->getId(),
+                    $taskId,
+                    $guid,
+                    $asUser === $authorId
+                        ? sprintf('имени автора #%d', $authorId)
+                        : sprintf('системного пользователя (ID 0): у автора #%d нет прав на файл в папке модуля', $authorId),
+                ));
+            }
         }
         global $APPLICATION;
         $APPLICATION->ResetException();

@@ -27,6 +27,7 @@ use Dsefremov\Tasksync\Entity\Stub\NoteStore;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Module;
+use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Sync\ChangeRecorder;
 use Dsefremov\Tasksync\Sync\Node;
 use Dsefremov\Tasksync\Sync\NodeRefs;
@@ -91,7 +92,9 @@ final class ServiceFactory
                 ), max(1, $maxMb) * 1024 * 1024));
             }
             if (Loader::includeModule('im')) {
-                $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(), $taskGateway, $refs, $this->node->owners));
+                $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(function (string $line): void {
+                    $this->node->signal(SqlSignalLog::CHAT_FILE_COPY, $line); // уровень info; в журнал портала — через signalSink
+                }), $taskGateway, $refs, $this->node->owners));
             }
             $checklistGateway = new ChecklistGatewayBitrix();
             $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners, function (string $key, string $message): void {
