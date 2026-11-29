@@ -40,4 +40,12 @@ final class NodeRefs implements RefResolver
 
         return $record === null || $record->isDeleted() ? null : $record->localId;
     }
+
+    public function changed(string $entityType, int $localId): void
+    {
+        $record = $this->node->registry->findByLocal($entityType, $localId);
+        if ($record !== null && !$record->isDeleted()) {
+            $this->node->outbox->enqueue($entityType, $record->guid, Envelope::OP_UPSERT, $this->node->now());
+        }
+    }
 }

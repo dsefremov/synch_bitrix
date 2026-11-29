@@ -6,6 +6,7 @@ namespace Dsefremov\Tasksync\Tests\Support;
 
 use Dsefremov\Tasksync\Db\PdoDb;
 use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
@@ -33,6 +34,7 @@ final class TestNode
     public readonly FakeTasks $tasks;
     public readonly AutocreateLimit $userLimit;
     public readonly FakeChecklists $checklists;
+    public readonly FakeChat $chat;
     public readonly ChecklistReconciler $checklistReconciler;
     public const TECH_USER_ID = 1;
 
@@ -61,6 +63,15 @@ final class TestNode
         $handlers->register(new TaskHandler($this->tasks, $refs));
         $this->checklists = new FakeChecklists();
         $handlers->register(new ChecklistHandler($this->checklists, $refs, $this->node->owners));
+        $this->chat = new FakeChat($this->tasks);
+        $handlers->register(new ChatMessageHandler($this->chat, $this->tasks, $refs, $this->node->owners));
+        // как im:OnAfterMessagesAdd/Update/Delete: только чат задачи, системные — мимо
+        $this->chat->listen(function (string $op, int $id, array $m): void {
+            /** @var array{AUTHOR_ID: int, SYSTEM: bool} $m */
+            if (!$m['SYSTEM'] && $m['AUTHOR_ID'] > 0) {
+                $this->events[] = $this->recorder->onLocalChange(ChatMessageHandler::TYPE, $id, $op === 'delete' ? 'delete' : 'upsert', $m['AUTHOR_ID']);
+            }
+        });
         $this->checklistReconciler = new ChecklistReconciler($this->node, $this->recorder, $this->checklists, $this->node->owners);
         // как на портале: событие пункта — быстрый путь, активность задачи — сверка (ловит удаления)
         $this->checklists->listen(

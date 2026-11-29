@@ -97,6 +97,10 @@ class dsefremov_tasksync extends CModule
         // чек-листы (#23): быстрый путь; удаления — сверкой по ACTIVITY_DATE (TaskEvents) и ночью
         ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterAdd', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterAdd'],
         ['tasks', '\\Bitrix\\Tasks\\Internals\\Task\\CheckList::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\ChecklistEvents::class, 'onAfterUpdate'],
+        // чат задачи (#24, ADR-006/007)
+        ['im', 'OnAfterMessagesAdd', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesAdd'],
+        ['im', 'OnAfterMessagesUpdate', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesUpdate'],
+        ['im', 'OnAfterMessagesDelete', \Dsefremov\Tasksync\Bitrix\Im\ChatEvents::class, 'onAfterMessagesDelete'],
         // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
         ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];

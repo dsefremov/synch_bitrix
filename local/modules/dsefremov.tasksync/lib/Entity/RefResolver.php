@@ -19,4 +19,10 @@ interface RefResolver
 
     /** Локальный ID по GUID; null — сущности здесь нет (или она удалена) */
     public function localIdOf(string $guid): ?int;
+
+    /**
+     * Обработчик сам изменил другую синхронизируемую сущность при применении (автор сообщения стал
+     * наблюдателем задачи, ADR-007): изменение уходит пиру обычной записью outbox.
+     */
+    public function changed(string $entityType, int $localId): void;
 }

@@ -11,6 +11,7 @@ use Dsefremov\Tasksync\Conflict\Resolution;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
 use Dsefremov\Tasksync\Entity\DependencyUnavailableException;
 use Dsefremov\Tasksync\Entity\EntityHandler;
+use Dsefremov\Tasksync\Entity\GuidAwareHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\OwnerDeletedException;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
@@ -519,7 +520,8 @@ final class Receiver
         $action = 'none';
         $localId = $record?->localId;
         if ($localId === null || $local === null) {
-            $localId = $handler->apply(null, $incoming);
+            // новая сущность; обработчику, которому нужен свой GUID (метка в PARAMS сообщения), — с GUID
+            $localId = $handler instanceof GuidAwareHandler ? $handler->applyNew($e->guid, $incoming) : $handler->apply(null, $incoming);
             if ($record?->localId !== null) {
                 $this->node->registry->relink($e->guid, $localId); // прежняя локальная сущность стёрта физически
             } else {

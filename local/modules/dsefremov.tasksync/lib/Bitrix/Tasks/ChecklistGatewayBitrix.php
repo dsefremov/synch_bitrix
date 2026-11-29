@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Bitrix\Tasks;
 
 use Bitrix\Main\Application;
-use Bitrix\Main\Result;
 use Bitrix\Tasks\CheckList\Internals\CheckList;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\Util\Result;
 use Bitrix\Tasks\Util\User;
 use Dsefremov\Tasksync\Bitrix\ActingUser;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistGateway;
@@ -105,7 +105,8 @@ final class ChecklistGatewayBitrix implements ChecklistGateway
             $result = $call($admin); // не хватило прав автору — изменение уже проверено на его стенде
         }
         if (!$result->isSuccess()) {
-            throw new \RuntimeException('чек-лист: ' . implode('; ', $result->getErrorMessages()));
+            $messages = $result->getErrors()->getMessages();
+            throw new \RuntimeException('чек-лист: ' . implode('; ', \is_array($messages) ? $messages : []));
         }
 
         return $result;

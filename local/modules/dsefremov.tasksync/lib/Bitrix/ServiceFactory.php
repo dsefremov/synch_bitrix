@@ -8,12 +8,14 @@ use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
+use Dsefremov\Tasksync\Bitrix\Im\ChatGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ChecklistGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\ClassicTaskGateway;
 use Dsefremov\Tasksync\Bitrix\Tasks\GroupGatewayBitrix;
 use Dsefremov\Tasksync\Bitrix\Tasks\UserGatewayBitrix;
 use Dsefremov\Tasksync\Clock\SystemTimeSource;
 use Dsefremov\Tasksync\Entity\AutocreateLimit;
+use Dsefremov\Tasksync\Entity\Chat\ChatMessageHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistHandler;
 use Dsefremov\Tasksync\Entity\Checklist\ChecklistReconciler;
 use Dsefremov\Tasksync\Entity\Group\GroupHandler;
@@ -75,7 +77,11 @@ final class ServiceFactory
             $limit = (int) Option::get(Module::ID, 'autocreate_user_limit', (string) AutocreateLimit::DEFAULT_LIMIT);
             $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit, $this->node->bumpDepsEpoch(...))));
             $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
-            $this->handlers->register(new TaskHandler(new ClassicTaskGateway(), $refs));
+            $taskGateway = new ClassicTaskGateway();
+            $this->handlers->register(new TaskHandler($taskGateway, $refs));
+            if (Loader::includeModule('im')) {
+                $this->handlers->register(new ChatMessageHandler(new ChatGatewayBitrix(), $taskGateway, $refs, $this->node->owners));
+            }
             $checklistGateway = new ChecklistGatewayBitrix();
             $this->handlers->register(new ChecklistHandler($checklistGateway, $refs, $this->node->owners));
         }

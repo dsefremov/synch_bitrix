@@ -1,0 +1,166 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Dsefremov\Tasksync\Entity\Chat;
+
+use Dsefremov\Tasksync\Entity\GuidAwareHandler;
+use Dsefremov\Tasksync\Entity\OwnerDeletedException;
+use Dsefremov\Tasksync\Entity\RefResolver;
+use Dsefremov\Tasksync\Entity\Task\TaskGateway;
+use Dsefremov\Tasksync\Entity\Task\TaskHandler;
+use Dsefremov\Tasksync\Entity\User\UserHandler;
+use Dsefremov\Tasksync\State\SqlOwnerStore;
+
+/**
+ * Сообщения чата задачи (#24, ADR-006/007). Снимок — задача и автор по GUID, текст, исходная дата.
+ * Системные (SYSTEM=Y, без автора) и удалённые не передаются: удалённое уходит удалением. Автор, не
+ * участник задачи на этом стенде, сначала становится наблюдателем (без SKIP_USER_CHECK) — изменение
+ * задачи уходит пиру. Правка — текст по LWW; автор и дата не меняются.
+ */
+final class ChatMessageHandler implements GuidAwareHandler
+{
+    public const TYPE = 'chat_message';
+
+    public function __construct(
+        private readonly ChatGateway $chat,
+        private readonly TaskGateway $tasks,
+        private readonly RefResolver $refs,
+        private readonly SqlOwnerStore $owners,
+    ) {}
+
+    public function type(): string
+    {
+        return self::TYPE;
+    }
+
+    public function schemaVersion(): int
+    {
+        return 1;
+    }
+
+    public function supportedSchemaVersions(): array
+    {
+        return [1];
+    }
+
+    public function snapshot(int $localId): ?array
+    {
+        $m = $this->chat->get($localId);
+        if ($m === null || $m['SYSTEM'] || $m['DELETED'] || $m['AUTHOR_ID'] <= 0) {
+            return null;
+        }
+        $task = $this->refs->guidOf(TaskHandler::TYPE, $m['TASK_ID']);
+        $author = $this->refs->guidOf(UserHandler::TYPE, $m['AUTHOR_ID']);
+        if ($task === null || $author === null) {
+            return null;
+        }
+        $this->owners->set(self::TYPE, $localId, $m['TASK_ID']);
+
+        return ['TASK' => $task, 'AUTHOR' => $author, 'MESSAGE' => $m['MESSAGE'], 'DATE' => $m['DATE']];
+    }
+
+    public function upgrade(int $fromVersion, array $fields): array
+    {
+        return $fields;
+    }
+
+    public function applyNew(string $guid, array $fields): int
+    {
+        $taskId = \is_string($fields['TASK'] ?? null) ? $this->refs->localIdOf($fields['TASK']) : null;
+        if ($taskId === null || $this->tasks->get($taskId) === null) {
+            throw new OwnerDeletedException('сообщение: задача удалена');
+        }
+        $existing = $this->chat->findByMarker($taskId, $guid);
+        if ($existing !== null) {
+            return $existing; // повторная доставка после сбоя: сообщение уже есть
+        }
+        $authorId = \is_string($fields['AUTHOR'] ?? null) ? $this->refs->localIdOf($fields['AUTHOR']) : null;
+        if ($authorId === null) {
+            throw new \RuntimeException('сообщение: автор не найден');
+        }
+        $this->ensureParticipant($taskId, $authorId);
+        $id = $this->chat->add(
+            $taskId,
+            $authorId,
+            \is_string($fields['MESSAGE'] ?? null) ? $fields['MESSAGE'] : '',
+            \is_string($fields['DATE'] ?? null) ? $fields['DATE'] : gmdate('Y-m-d\TH:i:s+00:00'),
+            $guid,
+        );
+        $this->owners->set(self::TYPE, $id, $taskId);
+
+        return $id;
+    }
+
+    public function apply(?int $localId, array $fields): int
+    {
+        if ($localId === null || $this->chat->get($localId) === null) {
+            throw new \LogicException('новое сообщение создаётся через applyNew');
+        }
+        if (\is_string($fields['MESSAGE'] ?? null) && $this->chat->get($localId)['MESSAGE'] !== $fields['MESSAGE']) {
+            $this->chat->update($localId, $fields['MESSAGE']);
+        }
+
+        return $localId;
+    }
+
+    public function setFields(): array
+    {
+        return [];
+    }
+
+    public function delete(int $localId): void
+    {
+        if ($this->chat->get($localId) !== null) {
+            $this->chat->delete($localId);
+        }
+        $this->owners->remove(self::TYPE, $localId);
+    }
+
+    public function restore(int $localId): bool
+    {
+        return false;
+    }
+
+    public function dependencies(array $fields): array
+    {
+        $deps = [];
+        foreach (['TASK', 'AUTHOR'] as $f) {
+            if (\is_string($fields[$f] ?? null)) {
+                $deps[] = $fields[$f];
+            }
+        }
+
+        return $deps;
+    }
+
+    /** ADR-007: писать в чат задачи может только участник — автор сначала становится наблюдателем */
+    private function ensureParticipant(int $taskId, int $userId): void
+    {
+        $task = $this->tasks->get($taskId);
+        if ($task === null) {
+            throw new OwnerDeletedException('сообщение: задача удалена');
+        }
+        $members = [self::id($task['CREATED_BY'] ?? 0), self::id($task['RESPONSIBLE_ID'] ?? 0)];
+        $auditors = [];
+        foreach (['ACCOMPLICES', 'AUDITORS'] as $f) {
+            foreach (\is_array($task[$f] ?? null) ? $task[$f] : [] as $id) {
+                $members[] = self::id($id);
+                if ($f === 'AUDITORS') {
+                    $auditors[] = self::id($id);
+                }
+            }
+        }
+        if (\in_array($userId, $members, true)) {
+            return;
+        }
+        $auditors[] = $userId;
+        $this->tasks->update($taskId, ['AUDITORS' => $auditors]);
+        $this->refs->changed(TaskHandler::TYPE, $taskId);
+    }
+
+    private static function id(mixed $v): int
+    {
+        return \is_int($v) ? $v : (\is_string($v) && is_numeric($v) ? (int) $v : 0);
+    }
+}
