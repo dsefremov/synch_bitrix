@@ -42,6 +42,27 @@ final class ModuleLayoutTest extends TestCase
         }
     }
 
+    /** Ревью этапа 3, п. 3: прототипы этапа 1 — не часть пакета установки (bin/package.sh упаковывает только DIR) */
+    public function testPrototypesAreNotPartOfInstallPackage(): void
+    {
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::DIR, \FilesystemIterator::SKIP_DOTS));
+        $count = 0;
+        foreach ($files as $file) {
+            \assert($file instanceof \SplFileInfo);
+            ++$count;
+            $rel = substr($file->getPathname(), \strlen(self::DIR) + 1);
+            self::assertDoesNotMatchRegularExpression('~(^|/)(prototypes|stands|tests)(/|$)|(^|/)p\d{2}[a-z]?_[^/]*\.php$~', $rel);
+            if ($file->getExtension() === 'php') {
+                $code = (string) file_get_contents($file->getPathname());
+                self::assertDoesNotMatchRegularExpression('~(require|include)(_once)?[^;]*prototypes~', $code, $rel . ' подключает прототип');
+                self::assertStringNotContainsString('/opt/prototypes', $code, $rel);
+            }
+        }
+        self::assertGreaterThan(50, $count);
+        $attributes = (string) file_get_contents(self::DIR . '/../../../.gitattributes');
+        self::assertStringContainsString('/prototypes export-ignore', $attributes);
+    }
+
     public function testVersionFileIsValid(): void
     {
         $version = self::readVersion();
