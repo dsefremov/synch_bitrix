@@ -169,7 +169,7 @@ stands/                             два стенда env-docker для раз
   несовпадение primary_node, неоднозначные пары. Доставка: уведомления админки и, если задана опция
   `alert_user_ids`, мессенджер этим пользователям (уровень error).
 
-Проверка на стендах: `stands/e2e-reconcile.sh`, `stands/e2e-deptimeout.sh`.
+Проверка на стендах: `stands/e2e-reconcile.sh`, `stands/e2e-deptimeout.sh`, `stands/e2e-admin.sh` (действия страниц и снимки всех страниц на обоих стендах; браузер на playwright задаётся `SHOT_JS`, вне репозитория).
 
 ## Ограничения v1
 
