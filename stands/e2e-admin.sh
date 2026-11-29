@@ -75,13 +75,14 @@ t $A task_update "{\"guid\":\"$GC\",\"fields\":{\"TITLE\":\"TS: общая — �
 sleep 1
 t $B task_update "{\"guid\":\"$GC\",\"fields\":{\"TITLE\":\"TS: общая — правка B\"}}" >/dev/null
 rounds 3
-# журнал конфликтов пишет сторона, где входящая правка проиграла (LWW): вторая пара правок — в обратном порядке
-t $B task_update "{\"guid\":\"$GC\",\"fields\":{\"DESCRIPTION\":\"описание — правка B\"}}" >/dev/null
-sleep 1
+# журнал конфликтов пишет сторона, у которой своя неотправленная правка проиграла или входящая проиграла своей;
+# для конфликта на $A: правка $A раньше, $B позже, и первой доставляется правка $B (воркер $B первым)
 t $A task_update "{\"guid\":\"$GC\",\"fields\":{\"DESCRIPTION\":\"описание — правка A\"}}" >/dev/null
-rounds 3
-ok "$A: конфликт в журнале (DESCRIPTION)" $A "any(c['FIELD']=='DESCRIPTION' for c in d['conflicts'])"
-for s in $A $B; do ok "$s: победили поздние правки (TITLE от $B, DESCRIPTION от $A)" $s "any(x['TITLE']=='TS: общая — правка B' and x['DESCRIPTION']=='описание — правка A' for x in $TS)"; done
+sleep 1
+t $B task_update "{\"guid\":\"$GC\",\"fields\":{\"DESCRIPTION\":\"описание — правка B\"}}" >/dev/null
+for _ in 1 2 3; do work $B >/dev/null || true; work $A >/dev/null || true; done
+ok "$A: конфликт в журнале (DESCRIPTION, проиграла своя неотправленная правка)" $A "any(c['FIELD']=='DESCRIPTION' for c in d['conflicts'])"
+for s in $A $B; do ok "$s: победили поздние правки (обе — от $B)" $s "any(x['TITLE']=='TS: общая — правка B' and x['DESCRIPTION']=='описание — правка B' for x in $TS)"; done
 ok "$B: конфликт в журнале (TITLE)" $B "any(c['FIELD']=='TITLE' for c in d['conflicts'])"
 
 step "3. Dead letter на $A: три задачи с исчерпанными попытками"

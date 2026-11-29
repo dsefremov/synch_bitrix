@@ -27,19 +27,30 @@ final class AlertNotifier
     {
         $log = [];
         $active = [];
+        $existing = [];
+        $list = \CAdminNotify::GetList([], ['MODULE_ID' => Module::ID, 'LID' => 'ru']);
+        while (\is_object($list) && \is_array($row = $list->Fetch())) {
+            $existing[(string) ($row['TAG'] ?? '')] = (string) ($row['MESSAGE'] ?? '');
+        }
         foreach ($alerts as $a) {
             if ($a['level'] === 'info') {
                 continue;
             }
             $active[$a['code']] = true;
+            $tag = self::TAG . $a['code'];
+            $message = sprintf('Синхронизация задач (%s): %s — <a href="/bitrix/admin/dsefremov_tasksync_status.php?lang=ru">%s</a>', $node->nodeId, htmlspecialcharsbx($a['text']), 'состояние пары');
             if ($node->cursors->get(self::SEEN . $a['code']) !== 0) {
+                // уже уведомляли: текст изменился (например, число записей) — обновить уведомление, если его не закрыли
+                if (isset($existing[$tag]) && $existing[$tag] !== $message) {
+                    \CAdminNotify::Add(['MESSAGE' => $message, 'TAG' => $tag, 'MODULE_ID' => Module::ID, 'ENABLE_CLOSE' => 'Y',
+                        'NOTIFY_TYPE' => $a['level'] === 'error' ? \CAdminNotify::TYPE_ERROR : \CAdminNotify::TYPE_NORMAL]);
+                }
                 continue;
             }
             $node->cursors->set(self::SEEN . $a['code'], $node->now());
-            $message = sprintf('Синхронизация задач (%s): %s — <a href="/bitrix/admin/dsefremov_tasksync_status.php?lang=ru">%s</a>', $node->nodeId, htmlspecialcharsbx($a['text']), 'состояние пары');
             \CAdminNotify::Add([
                 'MESSAGE' => $message,
-                'TAG' => self::TAG . $a['code'],
+                'TAG' => $tag,
                 'MODULE_ID' => Module::ID,
                 'ENABLE_CLOSE' => 'Y',
                 'NOTIFY_TYPE' => $a['level'] === 'error' ? \CAdminNotify::TYPE_ERROR : \CAdminNotify::TYPE_NORMAL,
@@ -64,13 +75,12 @@ final class AlertNotifier
             if (!isset($active[$code])) {
                 $node->db->execute('DELETE FROM b_tasksync_cursor WHERE NAME = ?', [(string) $row['NAME']]);
                 \CAdminNotify::DeleteByTag(self::TAG . $code);
+                unset($existing[self::TAG . $code]);
                 $log[] = 'алерт ' . $code . ' снят';
             }
         }
         // уведомления, оставшиеся без отметки (сброс курсоров, переустановка модуля): прошедшие алерты тоже снять
-        $list = \CAdminNotify::GetList([], ['MODULE_ID' => Module::ID, 'LID' => 'ru']);
-        while (\is_object($list) && \is_array($row = $list->Fetch())) {
-            $tag = (string) ($row['TAG'] ?? '');
+        foreach (array_keys($existing) as $tag) {
             if (str_starts_with($tag, self::TAG) && !isset($active[substr($tag, \strlen(self::TAG))])) {
                 \CAdminNotify::DeleteByTag($tag);
                 $log[] = 'алерт ' . substr($tag, \strlen(self::TAG)) . ' снят (без отметки)';
