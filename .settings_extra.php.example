@@ -1,0 +1,16 @@
+<?php
+// Пример: скопировать в /bitrix/.settings_extra.php КАЖДОГО портала и заполнить своими значениями.
+// Настоящий файл в git не попадает (.gitignore). Ключ HMAC общий для пары стендов, генерировать:
+//   php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'
+return [
+    'dsefremov.tasksync' => [
+        'value' => [
+            'node_id' => 'b24a',                      // этот стенд (origin_node)
+            'peer_node_id' => 'b24b',                 // второй стенд
+            'peer_url' => 'https://b24b.test',        // адрес второго стенда, без localhost
+            'hmac_key' => 'CHANGE_ME_64_HEX_CHARS',   // общий секрет пары (ARCH.md 3.9)
+            'hmac_key_previous' => '',                // на время ротации ключа
+        ],
+        'readonly' => true,
+    ],
+];

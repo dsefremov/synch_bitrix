@@ -1,0 +1,47 @@
+# Ядро «1С-Битрикс24» и всё, что создаёт установка портала, — НЕ в git (лицензия, размер; репозиторий публичный).
+# В репозитории только модуль /local/modules/dsefremov.tasksync, тесты, CI и скрипты стендов.
+/bitrix/
+/upload/
+/local/*
+!/local/modules/
+/local/modules/*
+!/local/modules/dsefremov.tasksync/
+/index.php
+/install.config
+/readme.html
+/bitrixsetup.php
+/restore.php
+/*.tar.gz
+/*.tar.gz.*
+/.htaccess
+/.access.php
+/urlrewrite.php
+
+# Доступы, ключи и лицензии — никогда в git
+.settings.php
+.settings_extra.php
+dbconn.php
+license_key.php
+.env
+.env.*
+.env_*
+!.env.example
+*.key
+*.key.pem
+*.pem
+.bxdb
+.bx-admin-password
+
+# Данные и каталоги стендов env-docker (лежат вне репозитория, но на всякий случай)
+/stands/b24a/
+/stands/b24b/
+/stands/distr/
+/b24-stands/
+*.sql.gz
+/dumps/
+
+# Зависимости и артефакты
+/vendor/
+/.phpunit.cache/
+/.php-cs-fixer.cache
+/var/
