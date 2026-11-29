@@ -41,6 +41,18 @@ ui() {
     [ "$out" = "-" ] && png=/tmp/e2e-admin-ui.png
     TEXT=${TEXT:-40000} timeout 180 node "$SHOT_JS" "$s" "${PORT[$s]}" "$png" "/bitrix/admin/dsefremov_tasksync_${page}.php?lang=ru" 2500 "$@" 2>&1 | tail -1
 }
+# снимок страницы с проверкой: страница модуля открылась (не форма входа, не ошибка); вход — повтор один раз
+shot() {
+    local s=$1 out=$2 page=$3 want=$4 res; shift 4
+    for try in 1 2; do
+        res=$(ui "$s" "$out" "$page" "$@")
+        if grep -q -- "$want" <<<"$res" && ! grep -q "Пожалуйста, авторизуйтесь" <<<"$res"; then
+            echo "OK: снимок $out — «$want»"; return 0
+        fi
+        echo "повтор снимка $out (попытка $try)"
+    done
+    echo "FAIL: снимок $out — нет «$want»: $(cut -c1-300 <<<"$res")"; FAILS=$((FAILS+1))
+}
 SID="'+BX.bitrix_sessid()+'"
 list() { echo "js:${1}.GetAdminList('/bitrix/admin/dsefremov_tasksync_${2}.php?${3}&lang=ru${4:-&sessid=$SID}')"; }
 
@@ -140,17 +152,18 @@ step "8. Скриншоты всех страниц на обоих стенда
 work $A >/dev/null || true; work $B >/dev/null || true
 for s in $A $B; do
     sh=${s: -1}
-    ui $s status-$sh-pair.png status | cut -c1-200
-    ui $s status-$sh-runs.png status "Сверка и пересинхронизация" | cut -c1-200
-    ui $s journal-$sh.png journal | cut -c1-200
-    ui $s conflicts-$sh.png conflicts | cut -c1-200
-    ui $s deadletter-$sh.png deadletter "js:document.querySelector('select[name=find_status]') && 0" | cut -c1-200
-    ui $s candidates-$sh.png candidates | cut -c1-200
-    ui $s signals-$sh.png signals | cut -c1-200
+    shot $s status-$sh-pair.png status "Синхронизация задач: состояние пары"
+    shot $s status-$sh-runs.png status "Последние прогоны" "Сверка и пересинхронизация"
+    shot $s journal-$sh.png journal "Синхронизация задач: журнал событий"
+    shot $s conflicts-$sh.png conflicts "Синхронизация задач: журнал конфликтов"
+    shot $s deadletter-$sh.png deadletter "Синхронизация задач: dead letter"
+    shot $s candidates-$sh.png candidates "Синхронизация задач: неоднозначные пары"
+    shot $s signals-$sh.png signals "Синхронизация задач: алерты и сигналы"
 done
-ui $A deadletter-a-closed.png deadletter "goto:/bitrix/admin/dsefremov_tasksync_deadletter.php?lang=ru&set_filter=Y&find_status=closed" | cut -c1-200
-ui $B candidates-b-all.png candidates "goto:/bitrix/admin/dsefremov_tasksync_candidates.php?lang=ru&set_filter=Y&find_status=all" | cut -c1-200
-TEXT=6000 timeout 180 node "$SHOT_JS" $A 8588 "$SHOTS/options-a.png" "/bitrix/admin/settings.php?lang=ru&mid=dsefremov.tasksync" 2500 | tail -1 | cut -c1-200
+shot $A deadletter-a-closed.png deadletter "закрыто без повтора" "goto:/bitrix/admin/dsefremov_tasksync_deadletter.php?lang=ru&set_filter=Y&find_status=closed"
+shot $B candidates-b-all.png candidates "resolved" "goto:/bitrix/admin/dsefremov_tasksync_candidates.php?lang=ru&set_filter=Y&find_status=all"
+res=$(TEXT=40000 timeout 180 node "$SHOT_JS" $A 8588 "$SHOTS/options-a.png" "/bitrix/admin/settings.php?lang=ru&mid=dsefremov.tasksync" 2500 | tail -1)
+okt "снимок options-a.png — настройки модуля" "Ночная сверка по хэшам" "$res"
 cli $A deadletter list --json | okj "$A: на странице dead letter остаётся запись (dead)" "any(r['status']=='dead' for r in d)"
 ok "$B: на странице неоднозначных пар остаётся пара (open)" $B "any(c['status']=='open' for c in d['candidates'])"
 ok "$A: в журнале конфликтов есть запись" $A "len(d['conflicts'])>0"
