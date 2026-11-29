@@ -138,7 +138,9 @@ switch ($action) {
         $p = bin2hex(random_bytes(10)) . 'Aa1!';
         $u = new CUser();
         $out['id'] = (int) $u->Add(['LOGIN' => $args['login'], 'EMAIL' => $args['email'] ?? '', 'XML_ID' => $args['xml_id'] ?? '', 'NAME' => $args['name'] ?? ucfirst((string) $args['login']),
-            'LAST_NAME' => $args['last_name'] ?? 'Тестов', 'ACTIVE' => ($args['active'] ?? true) ? 'Y' : 'N', 'PASSWORD' => $p, 'CONFIRM_PASSWORD' => $p]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
+            'LAST_NAME' => $args['last_name'] ?? 'Тестов', 'ACTIVE' => ($args['active'] ?? true) ? 'Y' : 'N', 'PASSWORD' => $p, 'CONFIRM_PASSWORD' => $p,
+            // сотрудник (подразделение), как на портале: im 26.1500 не пускает экстранет-пользователя без подразделения в чат задачи
+            'UF_DEPARTMENT' => [(int) ($args['department'] ?? 1)]]) ?: exit('CUser::Add: ' . $u->LAST_ERROR . "\n");
         break;
     case 'group_add':
         $subject = CSocNetGroupSubject::GetList(['SORT' => 'ASC'], [], false, false, ['ID'])->Fetch();
