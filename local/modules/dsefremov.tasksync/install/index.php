@@ -48,12 +48,15 @@ class dsefremov_tasksync extends CModule
         }
         ModuleManager::registerModule($this->MODULE_ID);
         $this->InstallEvents();
+        // воркер синхронизации раз в минуту (агенты стенда выполняет cron); вручную — cli/worker.php
+        CAgent::AddAgent('\\Dsefremov\\Tasksync\\Bitrix\\Agent::run();', $this->MODULE_ID, 'N', 60);
 
         return true;
     }
 
     public function DoUninstall(): bool
     {
+        CAgent::RemoveModuleAgents($this->MODULE_ID);
         $this->UnInstallEvents();
         $this->UnInstallDB();
         ModuleManager::unRegisterModule($this->MODULE_ID);
@@ -77,7 +80,7 @@ class dsefremov_tasksync extends CModule
 
     public function UnInstallDB(): bool
     {
-        // На этапе «Ядро» здесь появится выбор «сохранить таблицы» (реестр GUID нельзя терять случайно).
+        // TODO(админка): выбор «сохранить таблицы» — реестр GUID нельзя терять случайно (в #13–#19 не входит).
         Application::getConnection()->executeSqlBatch(file_get_contents(__DIR__ . '/db/mysql/uninstall.sql'));
 
         return true;
@@ -85,7 +88,7 @@ class dsefremov_tasksync extends CModule
 
     public function InstallEvents(): bool
     {
-        // Обработчики tasks/im/disk регистрируются на этапе «Ядро» (EntityHandlerInterface, ARCH 3.10).
+        // Ядро готово (EntityHandler, ARCH 3.10); подписки tasks/im/disk добавят этапы задач, чата и файлов.
         return true;
     }
 

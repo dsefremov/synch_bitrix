@@ -1,15 +1,26 @@
 <?php
-// Пример: скопировать в /bitrix/.settings_extra.php КАЖДОГО портала и заполнить своими значениями.
-// Настоящий файл в git не попадает (.gitignore). Ключ HMAC общий для пары стендов, генерировать:
-//   php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'
+// Пример: скопировать в /bitrix/.settings_extra.php КАЖДОГО портала и заполнить своими значениями
+// (на стендах это делает stands/pair.sh). Настоящий файл в git не попадает (.gitignore).
+// Секрет HMAC общий для пары стендов, генерировать: php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'
+// Вместо файла секрет можно передать окружением: TASKSYNC_KEY_SECRET (+ TASKSYNC_SIGN_KEY_ID).
+// Часы обоих серверов синхронизируются по NTP (обязательно, ARCH.md 3.3): расхождение > 5 с — сигнал,
+// события из будущего > 10 мин отклоняются.
 return [
     'dsefremov.tasksync' => [
         'value' => [
-            'node_id' => 'b24a',                      // этот стенд (origin_node)
+            'node_id' => 'b24a',                      // этот стенд (origin_node), [a-z0-9_]
             'peer_node_id' => 'b24b',                 // второй стенд
+            'primary_node' => 'b24a',                 // стенд 1: побеждает при ничьей HLC (одинаково на обоих!)
             'peer_url' => 'https://b24b.test',        // адрес второго стенда, без localhost
-            'hmac_key' => 'CHANGE_ME_64_HEX_CHARS',   // общий секрет пары (ARCH.md 3.9)
-            'hmac_key_previous' => '',                // на время ротации ключа
+            'sign_key_id' => 'k1',                    // каким ключом подписывать исходящие запросы
+            'keys' => [                               // принимаемые ключи: id => секрет (ARCH.md 3.9)
+                'k1' => 'CHANGE_ME_64_HEX_CHARS',
+                // 'k2' => '…',                       // ротация: 1) добавить k2 на обоих, 2) подписывать k2, 3) убрать k1
+            ],
+            'allowed_ips' => ['10.0.0.2/32'],         // IP второго стенда (адреса или CIDR); пусто — запрещено всё
+            'require_https' => true,
+            'verify_peer_tls' => true,
+            // 'peer_ca_file' => '/path/ca-chain.pem', // свой CA второго стенда, если не в системном хранилище
         ],
         'readonly' => true,
     ],

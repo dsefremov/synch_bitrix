@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Dsefremov\Tasksync\Bitrix;
+
+use Bitrix\Main\Config\Configuration;
+use Bitrix\Main\Config\Option;
+use Bitrix\Main\Event;
+use Dsefremov\Tasksync\Clock\SystemTimeSource;
+use Dsefremov\Tasksync\Entity\HandlerRegistry;
+use Dsefremov\Tasksync\Entity\Stub\NoteHandler;
+use Dsefremov\Tasksync\Entity\Stub\NoteStore;
+use Dsefremov\Tasksync\Module;
+use Dsefremov\Tasksync\Sync\ChangeRecorder;
+use Dsefremov\Tasksync\Sync\Node;
+use Dsefremov\Tasksync\Transport\CurlPeerClient;
+use Dsefremov\Tasksync\Transport\RequestVerifier;
+use Dsefremov\Tasksync\Transport\SqlNonceStore;
+use Dsefremov\Tasksync\Transport\TransportConfig;
+
+/**
+ * Сборка служб модуля на портале. Настройки пары — .settings_extra.php (`dsefremov.tasksync`) и env;
+ * обработчики сущностей — событие модуля OnTaskSyncCollectHandlers (docs/handlers.md).
+ */
+final class ServiceFactory
+{
+    public const EVENT_COLLECT_HANDLERS = 'OnTaskSyncCollectHandlers';
+
+    private static ?self $instance = null;
+
+    public readonly TransportConfig $config;
+    public readonly BitrixDb $db;
+    public readonly HandlerRegistry $handlers;
+    public readonly Node $node;
+    public readonly ChangeRecorder $recorder;
+    public ?NoteStore $stubNotes = null;
+
+    private function __construct()
+    {
+        $settings = Configuration::getValue(Module::ID);
+        $this->config = TransportConfig::fromArray(\is_array($settings) ? $settings : [], getenv());
+        $this->db = BitrixDb::portal();
+        $this->handlers = new HandlerRegistry();
+        if (Option::get(Module::ID, 'enable_stub_handler', 'N') === 'Y') {
+            $this->stubNotes = new NoteStore($this->db);
+            $this->stubNotes->ensureTable();
+            $this->handlers->register(new NoteHandler($this->stubNotes));
+        }
+        // другие модули (и обработчики задач/чата этого модуля) регистрируют свои типы здесь
+        (new Event(Module::ID, self::EVENT_COLLECT_HANDLERS, ['registry' => $this->handlers]))->send();
+
+        $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
+        $this->node->signalSink = static function (string $code, string $message): void {
+            AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
+        };
+        $this->recorder = new ChangeRecorder($this->node);
+        $this->stubNotes?->listen(function (string $op, int $id): void {
+            $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
+                'delete' => 'delete',
+                'restore' => 'restore',
+                default => 'upsert',
+            });
+        });
+    }
+
+    public static function get(): self
+    {
+        return self::$instance ??= new self();
+    }
+
+    public function verifier(): RequestVerifier
+    {
+        return new RequestVerifier($this->config, new SqlNonceStore($this->db));
+    }
+
+    public function peerClient(): CurlPeerClient
+    {
+        return new CurlPeerClient($this->config);
+    }
+}

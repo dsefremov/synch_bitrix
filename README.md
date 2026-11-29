@@ -8,8 +8,9 @@
 
 ```
 local/modules/dsefremov.tasksync/   модуль: include.php, install/ (установщик, version.php, SQL), lib/, lang/, options.php
-tests/Unit/                         unit-тесты без живого Битрикс
-docs/decisions.md                   архитектурные решения (ADR) по итогам прототипов
+tests/Unit/, tests/Support/         unit-тесты без живого Битрикс (SQLite по тому же install.sql, два стенда в памяти)
+docs/decisions.md                   архитектурные решения (ADR): прототипы и ядро
+docs/handlers.md                    как добавить синхронизируемую сущность (обработчик + событие модуля)
 prototypes/                         прототипы этапа 1 на стендах (#5–#12), итоги — prototypes/README.md
 stands/                             два стенда env-docker для разработки и тестов — см. stands/README.md
 .settings_extra.php.example         пример секретов модуля (настоящий /bitrix/.settings_extra.php — не в git)
@@ -23,8 +24,47 @@ stands/                             два стенда env-docker для раз
   Синхронизация задач между порталами → Установить» или `stands/module.sh <стенд> install`.
 - Другой портал: скопировать (или `ln -s`) `local/modules/dsefremov.tasksync` в `<DOCUMENT_ROOT>/local/modules/`,
   затем установить штатно там же.
-- Секреты (адрес второго стенда, общий ключ HMAC) — в `/bitrix/.settings_extra.php` портала по образцу
-  `.settings_extra.php.example`. В git, БД-настройках модуля и логах их нет.
+- Секреты (адрес второго стенда, ключи HMAC, IP пира) — в `/bitrix/.settings_extra.php` портала по образцу
+  `.settings_extra.php.example` (или в env `TASKSYNC_*`). В git, БД-настройках модуля и логах их нет.
+  На стендах файл пишет `stands/pair.sh`, секрет лежит вне репозитория.
+- Воркер (ADR-014): основной путь — отдельная задача cron раз в минуту от пользователя веб-сервера:
+
+  ```cron
+  * * * * * php -f /home/bitrix/www/local/modules/dsefremov.tasksync/cli/worker.php -- --loop=50 >> /var/log/tasksync-worker.log 2>&1
+  ```
+
+  Путь — `<DOCUMENT_ROOT>/local/modules/…`, на стендах задачу ставит `stands/cron.sh`. Параллельные запуски
+  исключает `GET_LOCK('tasksync_worker')`: второй экземпляр сразу выходит с кодом 2. Установщик ставит ещё
+  агент модуля — запасной путь с тем же замком; он работает, только если cron-воркер молчит дольше 2 минут.
+- Агенты портала на cron (нужны только запасному агенту и самому порталу), штатный рецепт:
+  1. в `/bitrix/php_interface/dbconn.php`: `define('BX_CRONTAB_SUPPORT', true);`
+  2. опции `main`: `agents_use_crontab = N`, `check_agents = N` — агенты больше не запускаются на хитах;
+  3. crontab: `* * * * * php -f <DOCUMENT_ROOT>/bitrix/modules/main/tools/cron_events.php`.
+
+  На стендах (main 26.150) агенты из `cron_events.php` при таком режиме не выполнялись (причина не
+  выяснялась, ADR-014), поэтому модуль от агентов не зависит.
+- Пульс воркера: каждый прогон отмечает время; нет пульса дольше 5 минут — сигнал `worker_heartbeat_missing`
+  в `b_tasksync_signal` и журнал портала (проверяется на каждый подписанный запрос пира и агентом).
+  Все сигналы (часы, пульс, gap, dead, `primary_node`) до админки этапа 7 — в `b_tasksync_signal`.
+- `primary_node` обязан совпадать на обоих стендах (ADR-013): иначе синхронизация не начнётся.
+- **NTP обязателен на обоих серверах** (ARCH.md 3.3): правки разрешаются по гибридным часам; расхождение
+  больше 5 с — сигнал, события «из будущего» больше чем на 10 мин отклоняются.
+
+## Ядро синхронизации (этап 2, #13–#19)
+
+| Часть | Где | Что делает |
+|---|---|---|
+| Реестр GUID, состояние | `lib/Registry`, `lib/State`, таблицы `b_tasksync_guid`, `_guid_alias`, `_state`, `_field_state` | GUID ↔ (тип, локальный ID), надгробия и метки восстановления, пополевые метки; GUID только в реестре, установщик UF не создаёт (#13, ADR-004) |
+| Конверт, capabilities | `lib/Envelope` | `tasksync.envelope/1` (+`seq`, `hlc`, ADR-010), операции upsert/delete/restore/gap, `op_key`, понятные ошибки, текущая и предыдущая схема, `primary_node` |
+| Очередь | `lib/Queue`, `b_tasksync_outbox`, `_inbox`, `_cursor`, `_dirty` | seq без дыр, сжатие, повторы 30 с·2ⁿ ±20 % до 1 ч, dead после 15, gap вместо пробела (ADR-012), водяные знаки, список «грязных» GUID |
+| Транспорт | `lib/Transport`, `lib/Sync/Endpoint.php`, `lib/Bitrix/Controller/Api.php` | одна процедура проверки на все действия; HMAC, ±300 с, nonce, два ключа, список IP, HTTPS, 401/403 без деталей |
+| Конфликты | `lib/Clock`, `lib/Conflict`, `b_tasksync_conflict_log` | HLC, пополевой LWW, ничья → стенд 1, удаление побеждает параллельную правку, restore по метке (ADR-011), журнал проигравших |
+| Подавление эха | `lib/Sync/SyncContext.php`, `ChangeRecorder` | флаг при применении + хеш состояния, дедупликация по `event_id`/`op_key` |
+| Обработчики | `lib/Entity`, событие `OnTaskSyncCollectHandlers` | интерфейс сущности, реестр типов, заглушка `stub_note` |
+| Воркер и приём | `lib/Sync/Worker.php`, `Receiver.php`, `Hello.php`, `Heartbeat.php`, `cli/worker.php` | отправка пачками, разбор итогов, hello раз в минуту с проверкой `primary_node`, пульс |
+| Сигналы | `lib/Observe`, `b_tasksync_signal` | сигналы администратору до админки этапа 7 |
+
+Проверка на двух стендах: `stands/e2e-stub.sh` (журнал сценариев), `stands/transport-check.sh` (отказы транспорта).
 
 ## Проверки локально
 

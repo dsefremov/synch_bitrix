@@ -15,10 +15,10 @@ if ($APPLICATION->GetGroupRight($moduleId) < 'W') {
 Loc::loadMessages(__FILE__);
 
 $options = [
-    ['node_id', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_NODE_ID'), ['text', 20]],
     ['max_file_size_mb', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_MAX_FILE_SIZE'), ['text', 6]],
     ['outbox_batch_size', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_BATCH'), ['text', 6]],
     ['retry_max_attempts', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_RETRY'), ['text', 6]],
+    ['enable_stub_handler', Loc::getMessage('DSEFREMOV_TASKSYNC_OPT_STUB'), ['text', 2]],
 ];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && check_bitrix_sessid() && isset($_POST['save'])) {

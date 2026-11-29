@@ -19,6 +19,8 @@
 
 # Доступы, ключи и лицензии — никогда в git
 .settings.php
+# …кроме конфигурации модуля (только D7-контроллеры, без секретов — проверяет ModuleLayoutTest)
+!/local/modules/dsefremov.tasksync/.settings.php
 .settings_extra.php
 dbconn.php
 license_key.php
