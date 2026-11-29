@@ -22,6 +22,13 @@ final class FakeTasks implements TaskGateway
         $this->listeners[] = $listener;
     }
 
+    /** @var int|null пользователь, от имени которого идут изменения (как $USER на портале); null — нет пользователя (CLI) */
+    public ?int $currentUser = null;
+    /** @var array<int, int> владелец записи корзины: 0 — «<Без имени>» */
+    public array $binOwner = [];
+    /** @var list<array{0: string, 1: int, 2: int|null}> кто менял: операция, ID, пользователь */
+    public array $changedBy = [];
+
     public function get(int $id): ?array
     {
         return $this->rows[$id] ?? null;
@@ -50,6 +57,7 @@ final class FakeTasks implements TaskGateway
     {
         if (isset($this->rows[$id])) {
             $this->bin[$id] = $this->rows[$id];
+            $this->binOwner[$id] = $this->currentUser ?? 0;
             unset($this->rows[$id]);
             $this->fire('delete', $id);
         }
@@ -84,6 +92,7 @@ final class FakeTasks implements TaskGateway
 
     private function fire(string $op, int $id): void
     {
+        $this->changedBy[] = [$op, $id, $this->currentUser];
         foreach ($this->listeners as $listener) {
             $listener($op, $id);
         }

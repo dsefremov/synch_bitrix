@@ -29,11 +29,15 @@ final class GroupGatewayBitrix implements GroupGateway
         ];
     }
 
-    public function findByName(string $name): ?int
+    public function findByName(string $name): array
     {
-        $g = WorkgroupTable::getList(['select' => ['ID'], 'filter' => ['=NAME' => $name], 'order' => ['ID' => 'ASC'], 'limit' => 1])->fetch();
+        $ids = [];
+        $rows = WorkgroupTable::getList(['select' => ['ID'], 'filter' => ['=NAME' => $name], 'order' => ['ID' => 'ASC'], 'limit' => 10]);
+        while ($g = $rows->fetch()) {
+            $ids[] = (int) $g['ID'];
+        }
 
-        return $g === false ? null : (int) $g['ID'];
+        return $ids;
     }
 
     public function create(array $group): int

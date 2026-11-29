@@ -19,6 +19,8 @@ final class SqlInbox
     public const CONFLICT = 'conflict';
     public const FAILED = 'failed';
     public const PARKED = 'parked';
+    /** зависимость сейчас нельзя создать (лимит автосоздания…): отправитель ждёт без расхода попыток (ADR-019) */
+    public const WAITING_DEP = 'waiting_dep';
 
     public const FINAL = [self::APPLIED, self::SKIPPED, self::CONFLICT, self::FAILED];
 
@@ -53,16 +55,29 @@ final class SqlInbox
     {
         $json = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $waiting = $waitingFor === [] ? null : implode(',', $waitingFor);
-        $updated = $this->db->execute(
-            'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = ?, RECEIVED_AT = ? WHERE EVENT_ID = ?',
-            [$status, $json, $waiting, $now, $e->eventId],
-        );
-        if ($updated === 0) {
+        // проверка наличия, а не число изменённых строк: MySQL не считает строку с теми же значениями изменённой
+        if ($this->db->fetchOne('SELECT 1 AS X FROM b_tasksync_inbox WHERE EVENT_ID = ?', [$e->eventId]) !== null) {
+            $this->db->execute(
+                'UPDATE b_tasksync_inbox SET STATUS = ?, RESULT = ?, WAITING_FOR = ?, RECEIVED_AT = ? WHERE EVENT_ID = ?',
+                [$status, $json, $waiting, $now, $e->eventId],
+            );
+        } else {
             $this->db->execute(
                 'INSERT INTO b_tasksync_inbox (EVENT_ID, OP_KEY, ORIGIN_NODE, SEQ, ENTITY_TYPE, GUID, STATUS, WAITING_FOR, RESULT, RECEIVED_AT) VALUES (?, ?, ?, ?, ?, UNHEX(?), ?, ?, ?, ?)',
                 [$e->eventId, $e->opKey, $e->originNode, $e->seq, $e->entityType, SqlGuidRegistry::hex($e->guid), $status, $waiting, $json, $now],
             );
         }
+    }
+
+    /** Последний статус приёма по сущности (null — конвертов по ней не было) */
+    public function latestStatusForGuid(string $guid): ?string
+    {
+        $row = $this->db->fetchOne(
+            'SELECT STATUS FROM b_tasksync_inbox WHERE GUID = UNHEX(?) ORDER BY RECEIVED_AT DESC, ID DESC LIMIT 1',
+            [SqlGuidRegistry::hex($guid)],
+        );
+
+        return $row === null ? null : (string) $row['STATUS'];
     }
 
     /** Событие, ждавшее зависимость, закрыто gap: больше не придёт (ADR-012) */

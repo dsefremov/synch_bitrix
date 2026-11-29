@@ -42,17 +42,17 @@ final class UserGatewayBitrix implements UserGateway
         ];
     }
 
-    public function findByXmlId(string $xmlId): ?int
+    public function findByXmlId(string $xmlId): array
     {
         return $this->find('=XML_ID', $xmlId);
     }
 
-    public function findByEmail(string $email): ?int
+    public function findByEmail(string $email): array
     {
         return $this->find('=EMAIL', $email);
     }
 
-    public function findByLogin(string $login): ?int
+    public function findByLogin(string $login): array
     {
         return $this->find('=LOGIN', $login);
     }
@@ -86,14 +86,19 @@ final class UserGatewayBitrix implements UserGateway
         return $id;
     }
 
-    private function find(string $filter, string $value): ?int
+    /** @return list<int> */
+    private function find(string $filter, string $value): array
     {
         if ($value === '') {
-            return null;
+            return [];
         }
-        $u = UserTable::getList(['select' => ['ID'], 'filter' => [$filter => $value, '=EXTERNAL_AUTH_ID' => null], 'order' => ['ID' => 'ASC'], 'limit' => 1])->fetch();
+        $ids = [];
+        $rows = UserTable::getList(['select' => ['ID'], 'filter' => [$filter => $value, '=EXTERNAL_AUTH_ID' => null], 'order' => ['ID' => 'ASC'], 'limit' => 10]);
+        while ($u = $rows->fetch()) {
+            $ids[] = (int) $u['ID'];
+        }
 
-        return $u === false ? null : (int) $u['ID'];
+        return $ids;
     }
 
     private function rootDepartment(): int

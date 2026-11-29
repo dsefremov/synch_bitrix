@@ -8,6 +8,7 @@ use Dsefremov\Tasksync\Entity\Group\GroupHandler;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Entity\User\UserHandler;
 use Dsefremov\Tasksync\Tests\Support\Pair;
+use Dsefremov\Tasksync\Tests\Support\TestNode;
 use PHPUnit\Framework\TestCase;
 
 /** Задачи, пользователи и группы между двумя стендами (#20, #21, #22) */
@@ -164,6 +165,17 @@ final class TaskSyncTest extends TestCase
             $p->sync();
             self::assertNotNull($p->b->tasks->get($idB), "восстановление №$round дошло");
         }
+        // регрессия PR #37: delete → restore → delete — итог на обоих стендах «в корзине»
+        $p->advance(5);
+        $p->a->tasks->delete($idA);
+        $p->sync();
+        self::assertNull($p->a->tasks->get($idA));
+        self::assertNull($p->b->tasks->get($idB), 'третье удаление дошло');
+        self::assertArrayHasKey($idA, $p->a->tasks->bin, 'A: в корзине');
+        self::assertArrayHasKey($idB, $p->b->tasks->bin, 'B: в корзине, а не стёрта');
+        self::assertTrue((bool) $p->b->node->registry->findByGuid($p->a->guidOf($idA, TaskHandler::TYPE))?->isDeleted());
+        self::assertSame([], self::outbox($p->a, 'dead'));
+        self::assertSame([], self::outbox($p->a, 'failed'));
     }
 
     public function testDeleteBeatsConcurrentEdit(): void
@@ -186,32 +198,190 @@ final class TaskSyncTest extends TestCase
         self::assertSame([['TITLE', 'delete_wins']], array_map(static fn(array $c): array => [$c['field'], $c['rule']], $logged), 'в журнале только изменённое поле');
     }
 
-    public function testAutocreateLimitStopsAndReports(): void
+    public function testDependencyOverLimitWaitsWithoutAttemptsAndWakesWhenLimitRaised(): void
     {
         $p = new Pair(userLimitB: 1);
         $u1 = $p->a->users->add('new1', 'new1@corp.test');
         $u2 = $p->a->users->add('new2', 'new2@corp.test');
         $idA = $p->a->tasks->add(['TITLE' => 'двое новых', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $u1, 'ACCOMPLICES' => [$u2]]);
         $p->sync();
+        $other = $p->a->tasks->add(['TITLE' => 'обычная', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $u1]);
+        $p->sync();
 
         self::assertCount(2, $p->b->users->rows, 'создан только один (лимит 1)');
         self::assertSame(1, $p->b->userLimit->used());
-        self::assertNull($p->b->localIdOf($p->a->guidOf($idA, TaskHandler::TYPE)), 'задача ждёт зависимость');
+        $taskGuid = (string) $p->a->guidOf($idA, TaskHandler::TYPE);
+        self::assertNull($p->b->localIdOf($taskGuid), 'задача ждёт зависимость');
+        self::assertNotNull($p->b->localIdOf((string) $p->a->guidOf($other, TaskHandler::TYPE)), 'остальной поток не заблокирован');
         $signals = array_column($p->b->node->signalLog->recent(10, 'autocreate_limit'), 'message');
         self::assertCount(1, $signals);
         self::assertStringContainsString('new2', (string) $signals[0]);
+        $waiting = self::outbox($p->a, 'waiting_dep');
+        self::assertSame([[UserHandler::TYPE, 0], [TaskHandler::TYPE, 0]], array_map(static fn(array $r): array => [$r['ENTITY_TYPE'], $r['ATTEMPTS']], $waiting), 'пользователь и задача ждут без расхода попыток');
+        self::assertCount(2, $p->a->node->signalLog->recent(10, 'waiting_dep'), 'сигнал — один раз на запись');
+
+        // перепроверка — раз в час, не чаще
+        $calls = $p->toB->calls;
+        $p->advance(1800);
+        $p->sync();
+        self::assertSame($calls, $p->toB->calls, 'в течение часа не повторяется');
+        $p->advance(1900);
+        $p->sync();
+        self::assertSame($calls + 1, $p->toB->calls, 'через час — одна перепроверка');
+        self::assertCount(2, self::outbox($p->a, 'waiting_dep'));
+        self::assertSame(0, self::outbox($p->a, 'waiting_dep')[0]['ATTEMPTS']);
+        self::assertCount(2, $p->a->node->signalLog->recent(10, 'waiting_dep'), 'повторных сигналов нет');
+
+        // на B подняли лимит — deps_epoch в hello, A перепроверяет сразу, не дожидаясь часа
+        $p->b->userLimit->setLimit(5);
+        $p->advance(61);
+        $p->sync();
+        $idB = $p->b->localIdOf($taskGuid);
+        self::assertNotNull($idB, 'задача дошла после подъёма лимита');
+        self::assertCount(3, $p->b->users->rows);
+        self::assertSame([], self::outbox($p->a, 'waiting_dep'));
+        self::assertSame([], self::outbox($p->a, 'dead'));
     }
 
-    public function testMatchedUserBoundToAnotherGuidNeedsManualResolution(): void
+    public function testWaitingWakesWhenUserAppearsOnReceiver(): void
+    {
+        $p = new Pair(userLimitB: 0);
+        $u1 = $p->a->users->add('new1', 'new1@corp.test');
+        $idA = $p->a->tasks->add(['TITLE' => 'ждёт new1', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $u1]);
+        $p->sync();
+        self::assertCount(2, self::outbox($p->a, 'waiting_dep'));
+
+        $u1B = $p->b->users->add('new1', 'new1@corp.test'); // администратор B завёл пользователя
+        $p->b->node->bumpDepsEpoch();                         // на портале — обработчик main:OnAfterUserAdd
+        $p->advance(61);
+        $p->sync();
+        $idB = $p->b->localIdOf((string) $p->a->guidOf($idA, TaskHandler::TYPE));
+        self::assertNotNull($idB);
+        self::assertSame($u1B, $p->b->tasks->get((int) $idB)['RESPONSIBLE_ID'] ?? null, 'сопоставлен с заведённым');
+        self::assertSame([], self::outbox($p->a, 'waiting_dep'));
+    }
+
+    public function testChangesApplyAsKnownAuthorOtherwiseAsTechUser(): void
+    {
+        $p = new Pair();
+        $ivanA = $p->a->users->add('ivan', 'ivan@corp.test');
+        $idA = $p->a->tasks->add(['TITLE' => 't', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $ivanA]);
+        $p->sync();
+        $idB = (int) $p->b->localIdOf((string) $p->a->guidOf($idA, TaskHandler::TYPE));
+        $ivanB = (int) $p->b->localIdOf((string) $p->a->guidOf($ivanA, UserHandler::TYPE));
+        self::assertSame(['add', $idB, TestNode::TECH_USER_ID], end($p->b->tasks->changedBy), 'автор неизвестен (CLI) — технический пользователь');
+
+        $p->a->tasks->currentUser = $ivanA; // правит ivan в браузере
+        $p->a->tasks->update($idA, ['TITLE' => 't2']);
+        $p->a->tasks->delete($idA);
+        $p->sync();
+        self::assertSame(['delete', $idB, $ivanB], end($p->b->tasks->changedBy), 'от имени автора по GUID');
+        self::assertSame($ivanB, $p->b->tasks->binOwner[$idB], 'владелец записи корзины — автор, не «<Без имени>»');
+        self::assertNotContains(0, $p->a->tasks->binOwner + $p->b->tasks->binOwner);
+    }
+
+    public function testWaitingLongerThanSevenDaysGoesDeadWithGap(): void
+    {
+        $p = new Pair(userLimitB: 0);
+        $u1 = $p->a->users->add('new1', 'new1@corp.test');
+        $idA = $p->a->tasks->add(['TITLE' => 'неделя', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $u1]);
+        $p->sync();
+        self::assertCount(2, self::outbox($p->a, 'waiting_dep'));
+
+        for ($h = 0; $h < 7 * 24 + 2; ++$h) {
+            $p->advance(3600);
+            $p->sync();
+        }
+        $dead = self::outbox($p->a, 'dead');
+        self::assertCount(2, $dead, 'ожидание дольше 7 дней — dead');
+        self::assertSame(['sent', 'sent'], array_column($dead, 'GAP_STATE'), 'seq закрыты gap-конвертами (ADR-012)');
+        self::assertSame(0, $dead[0]['ATTEMPTS'], 'попытки не расходовались');
+        $taskGuid = (string) $p->a->guidOf($idA, TaskHandler::TYPE);
+        self::assertContains($taskGuid, array_column($p->b->node->dirty->all(), 'guid'), 'GUID у получателя — на сверку');
+        self::assertSame($p->a->node->cursors->get('out_seq'), $p->b->node->cursors->get('applied_seq:b24a'), 'водяной знак пошёл дальше');
+    }
+
+    public function testSameAdminOnBothStandsGetsCanonicalGuidAndAlias(): void
     {
         $p = new Pair();
         // admin есть на обоих стендах; оба успели поставить задачи до первой синхронизации
-        $p->a->tasks->add(['TITLE' => 'A', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
-        $p->b->tasks->add(['TITLE' => 'B', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $tA = $p->a->tasks->add(['TITLE' => 'A', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $tB = $p->b->tasks->add(['TITLE' => 'B', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $guidB = (string) $p->b->guidOf(1, UserHandler::TYPE); // локальный GUID стенда 2 — до синхронизации
+        $p->sync();
+        $p->advance(61);
         $p->sync();
 
-        self::assertNotSame($p->a->guidOf(1, UserHandler::TYPE), $p->b->guidOf(1, UserHandler::TYPE));
-        self::assertCount(1, $p->b->node->signalLog->recent(10, 'guid_collision'));
+        $canonical = (string) $p->a->guidOf(1, UserHandler::TYPE);
+        self::assertNotSame($canonical, $guidB);
+        self::assertSame($canonical, $p->b->guidOf(1, UserHandler::TYPE), 'на B — канонический GUID стенда 1');
+        self::assertSame($canonical, $p->b->node->registry->findByGuid($guidB)?->guid, 'GUID B — псевдоним на B');
+        self::assertSame(1, $p->b->node->registry->findByGuid($canonical)?->localId, 'привязка записи не менялась');
+        self::assertCount(1, $p->a->users->rows, 'дубль admin не создан');
         self::assertCount(1, $p->b->users->rows, 'дубль admin не создан');
+        self::assertSame(1, $p->b->tasks->get((int) $p->b->localIdOf((string) $p->a->guidOf($tA, TaskHandler::TYPE)))['RESPONSIBLE_ID'] ?? null);
+        self::assertSame(1, $p->a->tasks->get((int) $p->a->localIdOf((string) $p->b->guidOf($tB, TaskHandler::TYPE)))['RESPONSIBLE_ID'] ?? null);
+        self::assertSame([], $p->a->node->signalLog->recent(10, 'guid_collision'));
+        self::assertSame([], $p->b->node->signalLog->recent(10, 'guid_collision'));
+        $alias = array_merge($p->a->node->signalLog->recent(10, 'guid_alias'), $p->b->node->signalLog->recent(10, 'guid_alias'));
+        self::assertNotEmpty($alias, 'сигнал о псевдониме');
+        self::assertSame(['info'], array_values(array_unique(array_column($alias, 'level'))), 'уровень info');
+        self::assertSame([], self::outbox($p->a, 'dead'));
+        self::assertSame([], self::outbox($p->b, 'dead'));
+        self::assertSame([], self::outbox($p->a, 'waiting_dep'));
+        self::assertSame([], self::outbox($p->b, 'waiting_dep'));
+    }
+
+    public function testAliasOnPrimaryWhenSecondStandSendsFirst(): void
+    {
+        $p = new Pair();
+        $p->a->tasks->add(['TITLE' => 'A', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $tB = $p->b->tasks->add(['TITLE' => 'B', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => 1]);
+        $guidB = (string) $p->b->guidOf(1, UserHandler::TYPE);
+        $p->workerB->runOnce(); // B успел отправить своего admin раньше, чем узнал канонический GUID
+        $p->sync();
+        $p->advance(61);
+        $p->sync();
+
+        $canonical = (string) $p->a->guidOf(1, UserHandler::TYPE);
+        self::assertSame($canonical, $p->a->node->registry->findByGuid($guidB)?->guid, 'GUID B — псевдоним на A');
+        self::assertSame($canonical, $p->b->guidOf(1, UserHandler::TYPE), 'B перешёл на канонический GUID');
+        self::assertSame(1, $p->a->tasks->get((int) $p->a->localIdOf((string) $p->b->guidOf($tB, TaskHandler::TYPE)))['RESPONSIBLE_ID'] ?? null);
+        self::assertCount(1, $p->a->users->rows);
+        self::assertCount(1, $p->b->users->rows);
+        self::assertSame([], $p->a->node->signalLog->recent(10, 'guid_collision'));
+        self::assertSame([], $p->b->node->signalLog->recent(10, 'guid_collision'));
+    }
+
+    public function testAmbiguousMatchNeedsManualResolution(): void
+    {
+        $p = new Pair();
+        $u = $p->a->users->add('anna', 'anna@corp.test');
+        $p->b->users->add('anna.1', 'anna@corp.test');
+        $p->b->users->add('anna.2', 'ANNA@corp.test');
+        $idA = $p->a->tasks->add(['TITLE' => 'кому?', 'CREATED_BY' => 1, 'RESPONSIBLE_ID' => $u]);
+        $p->sync();
+
+        self::assertCount(1, $p->b->node->signalLog->recent(10, 'match_ambiguous'));
+        self::assertStringContainsString('2 кандидатов', $p->b->node->signalLog->recent(10, 'match_ambiguous')[0]['message']);
+        self::assertCount(3, $p->b->users->rows, 'никого не создали и не выбрали наугад');
+        self::assertNull($p->b->localIdOf((string) $p->a->guidOf($idA, TaskHandler::TYPE)));
+        self::assertSame([TaskHandler::TYPE], array_column(self::outbox($p->a, 'waiting_dep'), 'ENTITY_TYPE'), 'задача ждёт ручного разрешения без расхода попыток');
+        self::assertSame([UserHandler::TYPE], array_column(self::outbox($p->a, 'failed'), 'ENTITY_TYPE'));
+    }
+
+    /** @return list<array{ENTITY_TYPE: string, ATTEMPTS: int, GAP_STATE: string|null}> */
+    private static function outbox(TestNode $node, string $status): array
+    {
+        $out = [];
+        foreach ($node->node->db->fetchAll('SELECT ENTITY_TYPE, ATTEMPTS, GAP_STATE FROM b_tasksync_outbox WHERE STATUS = ? ORDER BY ID', [$status]) as $row) {
+            $out[] = [
+                'ENTITY_TYPE' => (string) $row['ENTITY_TYPE'],
+                'ATTEMPTS' => is_numeric($row['ATTEMPTS']) ? (int) $row['ATTEMPTS'] : -1,
+                'GAP_STATE' => $row['GAP_STATE'] === null ? null : (string) $row['GAP_STATE'],
+            ];
+        }
+
+        return $out;
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Dsefremov\Tasksync\Bitrix\Tasks;
 
 use Bitrix\Main\ORM\Event;
+use Dsefremov\Tasksync\Bitrix\ActingUser;
 use Dsefremov\Tasksync\Bitrix\ServiceFactory;
 use Dsefremov\Tasksync\Entity\Task\TaskHandler;
 use Dsefremov\Tasksync\Envelope\Envelope;
@@ -48,7 +49,7 @@ final class TaskEvents
         try {
             $f = ServiceFactory::get();
             if ($f->node->handlers->has(TaskHandler::TYPE) && $f->node->registry->findByLocal(TaskHandler::TYPE, $id)?->isDeleted()) {
-                $f->recorder->onLocalChange(TaskHandler::TYPE, $id, Envelope::OP_RESTORE);
+                $f->recorder->onLocalChange(TaskHandler::TYPE, $id, Envelope::OP_RESTORE, ActingUser::current());
             }
         } catch (\Throwable $e) {
             AddMessage2Log('[tasksync] restore задачи ' . $id . ': ' . $e->getMessage(), Module::ID);
@@ -61,7 +62,7 @@ final class TaskEvents
             return;
         }
         try {
-            ServiceFactory::get()->recorder->onLocalChange(TaskHandler::TYPE, $id, $op);
+            ServiceFactory::get()->recorder->onLocalChange(TaskHandler::TYPE, $id, $op, ActingUser::current()); // автор — на пире от его имени (ADR-018)
         } catch (\Throwable $e) {
             AddMessage2Log(sprintf('[tasksync] %s задачи %d: %s', $op, $id, $e->getMessage()), Module::ID);
         }

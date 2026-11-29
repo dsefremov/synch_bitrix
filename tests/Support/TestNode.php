@@ -29,6 +29,8 @@ final class TestNode
     public readonly FakeGroups $groups;
     public readonly FakeTasks $tasks;
     public readonly AutocreateLimit $userLimit;
+    public const TECH_USER_ID = 1;
+
     /** @var list<string> итоги ChangeRecorder на каждое событие */
     public array $events = [];
 
@@ -48,7 +50,7 @@ final class TestNode
         $this->groups = new FakeGroups();
         $this->tasks = new FakeTasks();
         $refs = new NodeRefs($this->node);
-        $this->userLimit = new AutocreateLimit($this->node->cursors, 'user', $userLimit);
+        $this->userLimit = new AutocreateLimit($this->node->cursors, 'user', $userLimit, $this->node->bumpDepsEpoch(...));
         $handlers->register(new UserHandler($this->users, $this->userLimit));
         $handlers->register(new GroupHandler($this->groups, $refs));
         $handlers->register(new TaskHandler($this->tasks, $refs));
@@ -57,8 +59,19 @@ final class TestNode
                 'delete' => 'delete',
                 'restore' => 'restore',
                 default => 'upsert',
-            });
+            }, $this->tasks->currentUser);
         });
+        // как ActingUser на портале: автор изменения, иначе технический пользователь (ADR-018)
+        $this->node->actAs = function (?int $userId, \Closure $apply): array {
+            /** @var \Closure(): array<string, mixed> $apply */
+            $previous = $this->tasks->currentUser;
+            $this->tasks->currentUser = $userId ?? self::TECH_USER_ID;
+            try {
+                return $apply();
+            } finally {
+                $this->tasks->currentUser = $previous;
+            }
+        };
         $this->notes->listen(function (string $op, int $id): void {
             $this->events[] = $this->recorder->onLocalChange(NoteHandler::TYPE, $id, match ($op) {
                 'delete' => 'delete',

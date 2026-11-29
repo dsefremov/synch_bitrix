@@ -17,15 +17,16 @@ final class FakeGroups implements GroupGateway
         return $this->rows[$id] ?? null;
     }
 
-    public function findByName(string $name): ?int
+    public function findByName(string $name): array
     {
+        $ids = [];
         foreach ($this->rows as $id => $g) {
             if ($g['NAME'] === $name) {
-                return $id;
+                $ids[] = $id;
             }
         }
 
-        return null;
+        return $ids;
     }
 
     public function create(array $group): int

@@ -87,19 +87,22 @@ class dsefremov_tasksync extends CModule
     }
 
     /** Обработчики модуля tasks (#21–#22); подписки im/disk добавят этапы чата и файлов */
-    public const TASK_EVENTS = [
-        ['tasks', 'OnTaskAdd', 'onTaskAdd'],
-        ['tasks', 'OnTaskUpdate', 'onTaskUpdate'],
-        ['tasks', 'OnTaskDelete', 'onTaskDelete'],
-        // восстановление из корзины приходит только ORM-событием (см. TaskEvents)
-        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task::OnAfterUpdate', 'onOrmAfterUpdate'],
+    /** [модуль, событие, класс-обработчик, метод] */
+    public const EVENTS = [
+        ['tasks', 'OnTaskAdd', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskAdd'],
+        ['tasks', 'OnTaskUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskUpdate'],
+        ['tasks', 'OnTaskDelete', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onTaskDelete'],
+        // восстановление из корзины и активность (чек-листы, чат) приходят только ORM-событием (см. TaskEvents)
+        ['tasks', '\\Bitrix\\Tasks\\Internals\\Task::OnAfterUpdate', \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, 'onOrmAfterUpdate'],
+        // новый пользователь — пир перепроверит ожидающие записи (ADR-019)
+        ['main', 'OnAfterUserAdd', \Dsefremov\Tasksync\Bitrix\Tasks\UserEvents::class, 'onAfterUserAdd'],
     ];
 
     public function InstallEvents(): bool
     {
         $em = \Bitrix\Main\EventManager::getInstance();
-        foreach (self::TASK_EVENTS as [$module, $event, $method]) {
-            $em->registerEventHandler($module, $event, $this->MODULE_ID, \Dsefremov\Tasksync\Bitrix\Tasks\TaskEvents::class, $method);
+        foreach (self::EVENTS as [$module, $event, $class, $method]) {
+            $em->registerEventHandler($module, $event, $this->MODULE_ID, $class, $method);
         }
 
         return true;

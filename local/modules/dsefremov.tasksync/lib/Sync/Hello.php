@@ -36,6 +36,8 @@ final class Hello
             'restore_epoch' => $node->cursors->get('restore_epoch'),
             'applied_seq' => $node->cursors->get(Node::cursor('applied_seq', $node->peerNodeId)),
             'max_seq' => $node->cursors->get('out_seq'),
+            // растёт, когда здесь может появиться недостающая зависимость (подняли лимит, добавили пользователя), ADR-019
+            'deps_epoch' => $node->cursors->get(Node::DEPS_EPOCH),
             'clock' => (string) $node->clock->now(),
             'schema_versions' => $node->handlers->schemaVersions(),
             'bucket_digest' => '',
@@ -84,6 +86,13 @@ final class Hello
         }
         if (\is_string($hello['clock'] ?? null)) {
             $node->clock->receive(\Dsefremov\Tasksync\Clock\Hlc::parse($hello['clock']));
+        }
+        if (\is_int($hello['deps_epoch'] ?? null)) {
+            $seen = Node::cursor('peer_deps_epoch', $node->peerNodeId);
+            if ($hello['deps_epoch'] !== $node->cursors->get($seen)) {
+                $node->cursors->set($seen, $hello['deps_epoch']);
+                $node->outbox->wakeWaiting(); // у пира могла появиться зависимость: перепроверить ожидающие сейчас
+            }
         }
         $node->cursors->set(Node::cursor('last_hello_from', $node->peerNodeId), $node->now());
     }

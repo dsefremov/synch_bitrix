@@ -9,17 +9,20 @@ use Dsefremov\Tasksync\Clock\Hlc;
 use Dsefremov\Tasksync\Conflict\FieldVersion;
 use Dsefremov\Tasksync\Conflict\Resolution;
 use Dsefremov\Tasksync\Conflict\SqlConflictLog;
+use Dsefremov\Tasksync\Entity\DependencyUnavailableException;
 use Dsefremov\Tasksync\Entity\EntityHandler;
 use Dsefremov\Tasksync\Entity\MatchingHandler;
 use Dsefremov\Tasksync\Entity\PermanentApplyException;
 use Dsefremov\Tasksync\Entity\UnknownEntityTypeException;
 use Dsefremov\Tasksync\Envelope\Envelope;
 use Dsefremov\Tasksync\Envelope\EnvelopeException;
+use Dsefremov\Tasksync\Guid\Uuid;
 use Dsefremov\Tasksync\Observe\SqlSignalLog;
 use Dsefremov\Tasksync\Queue\SqlDirtyList;
 use Dsefremov\Tasksync\Queue\SqlInbox;
 use Dsefremov\Tasksync\Registry\GuidRecord;
 use Dsefremov\Tasksync\Registry\RegistryConflictException;
+use Dsefremov\Tasksync\Registry\SqlGuidRegistry;
 use Dsefremov\Tasksync\State\SyncState;
 
 /**
@@ -128,6 +131,17 @@ final class Receiver
 
                 return $outcome;
             });
+        } catch (DependencyUnavailableException $ex) {
+            // зависимость сейчас не создать (лимит…): отправитель подождёт без расхода попыток (ADR-019)
+            $first = $seen === null || $seen['status'] !== SqlInbox::WAITING_DEP;
+            if ($first) {
+                $this->node->signal($ex->signalCode, $ex->getMessage());
+            }
+            $this->node->db->transaction(function () use ($e, $ex, $now): void {
+                $this->node->inbox->record($e, SqlInbox::WAITING_DEP, ['error' => $ex->getMessage()], [], $now);
+            });
+
+            return $base + ['status' => SqlInbox::WAITING_DEP, 'error' => $ex->getMessage()];
         } catch (EnvelopeException|UnknownEntityTypeException|RegistryConflictException|FutureEventException|PermanentApplyException $ex) {
             $outcome = ['status' => SqlInbox::FAILED, 'error' => $ex->getMessage()];
             if ($ex instanceof PermanentApplyException) {
@@ -159,23 +173,83 @@ final class Receiver
             }
         }
         $this->node->clock->receive($latest);
+        $e = $this->canonicalize($e);
 
         $missing = [];
+        $unavailable = false;
         foreach ($e->dependsOn as $dep) {
             $r = $this->node->registry->findByGuid($dep);
             if ($r === null || $r->localId === null) {
                 $missing[] = $dep;
+                // зависимость уже приходила, но её нельзя создать — ждать её у отправителя без попыток (ADR-019)
+                $unavailable = $unavailable || \in_array($this->node->inbox->latestStatusForGuid($dep), [SqlInbox::WAITING_DEP, SqlInbox::FAILED], true);
             }
         }
         if ($missing !== []) {
-            return ['status' => SqlInbox::PARKED, 'waiting_for' => $missing];
+            return ['status' => $unavailable ? SqlInbox::WAITING_DEP : SqlInbox::PARKED, 'waiting_for' => $missing];
         }
-
-        return SyncContext::applying(fn(): array => match ($e->op) {
+        // автор изменения (ADR-018): известен по GUID — применяем от его имени, иначе — от технического пользователя
+        $actor = null;
+        if ($e->actor !== null) {
+            $r = $this->node->registry->findByGuid($e->actor);
+            $actor = $r !== null && !$r->isDeleted() ? $r->localId : null;
+        }
+        $run = fn(): array => SyncContext::applying(fn(): array => match ($e->op) {
             Envelope::OP_DELETE => $this->applyDelete($e, $handler),
             Envelope::OP_RESTORE => $this->applyRestore($e, $handler),
             default => $this->applyUpsert($e, $handler),
         });
+
+        return $this->node->actAs === null ? $run() : ($this->node->actAs)($actor, $run);
+    }
+
+    /**
+     * ADR-017: GUID-псевдонимы заменяются каноническими — в ключе конверта, зависимостях и значениях полей
+     * (ссылки на пользователей/группы/задачи, элементы множеств). Первое разрешение по псевдониму — сигнал info.
+     */
+    private function canonicalize(Envelope $e): Envelope
+    {
+        $deps = [];
+        foreach ($e->dependsOn as $dep) {
+            $deps[] = $this->canonicalGuid($dep);
+        }
+        $fields = [];
+        foreach ($e->fields as $name => $f) {
+            $fields[$name] = ['v' => $this->canonicalValue($f['v']), 'hlc' => $f['hlc']];
+        }
+
+        return $e->withGuids($this->canonicalGuid($e->guid), $deps, $fields, $e->actor === null ? null : $this->canonicalGuid($e->actor));
+    }
+
+    private function canonicalValue(mixed $v): mixed
+    {
+        if (\is_string($v)) {
+            return $this->canonicalGuid($v);
+        }
+        if (\is_array($v)) {
+            foreach ($v as $k => $item) {
+                $v[$k] = $this->canonicalValue($item);
+            }
+        }
+
+        return $v;
+    }
+
+    private function canonicalGuid(string $guid): string
+    {
+        if (!Uuid::isValid($guid)) {
+            return $guid;
+        }
+        $main = $this->node->registry->canonical($guid);
+        if ($main !== $guid) {
+            $key = 'alias_seen:' . substr(SqlGuidRegistry::hex($guid), 0, 24);
+            if ($this->node->cursors->get($key) === 0) {
+                $this->node->cursors->set($key, 1);
+                $this->node->signal(SqlSignalLog::GUID_ALIAS, sprintf('ссылка по GUID-псевдониму %s разрешена в канонический %s (ADR-017)', $guid, $main));
+            }
+        }
+
+        return $main;
     }
 
     /**
@@ -286,22 +360,58 @@ final class Receiver
      */
     private function matchExisting(Envelope $e, MatchingHandler $handler, array $incoming): ?GuidRecord
     {
-        $localId = $handler->match($incoming);
-        if ($localId === null) {
-            return null;
+        $candidates = array_values(array_unique($handler->match($incoming)));
+        if ($candidates === []) {
+            return null; // автосоздание
         }
+        if (\count($candidates) > 1) {
+            throw new PermanentApplyException(SqlSignalLog::MATCH_AMBIGUOUS, sprintf(
+                '%s %s: по правилам сопоставления %d кандидатов (#%s) — нужно ручное разрешение',
+                $e->entityType,
+                $e->guid,
+                \count($candidates),
+                implode(', #', $candidates),
+            ));
+        }
+        $localId = $candidates[0];
         $bound = $this->node->registry->findByLocal($e->entityType, $localId);
-        if ($bound !== null && $bound->guid !== $e->guid) {
+        if ($bound === null) {
+            return $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+        }
+        if ($bound->guid === $e->guid) {
+            return $bound;
+        }
+        if ($bound->isDeleted()) {
             throw new PermanentApplyException(self::SIGNAL_GUID_COLLISION, sprintf(
-                '%s #%d найден по правилам сопоставления для GUID %s, но уже связан с GUID %s — нужно ручное разрешение',
+                '%s #%d найден для GUID %s, но связан с удалённым GUID %s — нужно ручное разрешение',
                 $e->entityType,
                 $localId,
                 $e->guid,
                 $bound->guid,
             ));
         }
+        // ADR-017: одна и та же сущность получила GUID на обоих стендах (admin и т.п.) — канонический GUID
+        // со стенда primary_node, второй становится псевдонимом; привязки записей не меняются
+        if ($e->originNode === $this->node->primaryNode) {
+            $record = $this->node->registry->rekey($bound->guid, $e->guid);
+            $alias = $bound->guid;
+            $canonical = $e->guid;
+        } else {
+            $this->node->registry->addAlias($e->guid, $bound->guid);
+            $record = $bound;
+            $alias = $e->guid;
+            $canonical = $bound->guid;
+        }
+        $this->node->signal(SqlSignalLog::GUID_ALIAS, sprintf(
+            '%s #%d: GUID %s — псевдоним канонического %s (стенд %s), найден по правилам сопоставления',
+            $e->entityType,
+            $localId,
+            $alias,
+            $canonical,
+            $this->node->primaryNode,
+        ));
 
-        return $bound ?? $this->node->registry->bind($e->guid, $e->entityType, $localId, $e->originNode);
+        return $record;
     }
 
     /** @return array<string, mixed> */
@@ -325,6 +435,9 @@ final class Receiver
         if ($record === null && $handler instanceof MatchingHandler) {
             $record = $this->matchExisting($e, $handler, $incoming);
             $matched = $record !== null; // найденная по правилам: локальных версий полей ещё нет — не правка этого стенда
+            if ($record !== null && $record->guid !== $e->guid) {
+                $e = $e->withGuids($record->guid, $e->dependsOn, $e->fields, $e->actor); // принят как псевдоним (ADR-017)
+            }
         }
         if ($record !== null && $record->isDeleted()) {
             // правка против удаления: удаление побеждает, правка — в журнал

@@ -27,7 +27,7 @@ final readonly class Envelope
 
     private const KNOWN = [
         'schema', 'event_id', 'op_key', 'origin_node', 'seq', 'entity_type', 'entity_schema_version', 'guid',
-        'op', 'base_version', 'version', 'hlc', 'fields', 'depends_on', 'files', 'ref',
+        'op', 'base_version', 'version', 'hlc', 'fields', 'depends_on', 'files', 'ref', 'actor',
     ];
 
     /**
@@ -35,6 +35,7 @@ final readonly class Envelope
      * @param list<string>                             $dependsOn GUID
      * @param list<array<string, mixed>>               $files     метаданные файлов (этап файлов)
      * @param array<string, string>                    $ref       delete, restore: deleted_hlc; gap: event_id, reason
+     * @param string|null                              $actor     GUID пользователя — автора изменения (ADR-018); не входит в op_key
      */
     public function __construct(
         public string $eventId,
@@ -52,6 +53,7 @@ final readonly class Envelope
         public array $dependsOn = [],
         public array $files = [],
         public array $ref = [],
+        public ?string $actor = null,
     ) {}
 
     /**
@@ -78,6 +80,34 @@ final readonly class Envelope
         return hash('sha256', implode('|', [$entityType, $guid, $op, (string) $baseVersion, $payloadHash]));
     }
 
+    /**
+     * Копия с каноническими GUID (ADR-017): op_key и event_id прежние — это та же операция.
+     *
+     * @param list<string>                             $dependsOn
+     * @param array<string, array{v: mixed, hlc: Hlc}> $fields
+     */
+    public function withGuids(string $guid, array $dependsOn, array $fields, ?string $actor): self
+    {
+        return new self(
+            $this->eventId,
+            $this->opKey,
+            $this->originNode,
+            $this->seq,
+            $this->entityType,
+            $this->entitySchemaVersion,
+            $guid,
+            $this->op,
+            $this->baseVersion,
+            $this->version,
+            $this->hlc,
+            $fields,
+            $dependsOn,
+            $this->files,
+            $this->ref,
+            $actor,
+        );
+    }
+
     /** @return array<string, mixed> */
     public function toArray(): array
     {
@@ -102,7 +132,7 @@ final readonly class Envelope
             'fields' => (object) $fields,
             'depends_on' => $this->dependsOn,
             'files' => $this->files,
-        ] + ($this->ref === [] ? [] : ['ref' => $this->ref]);
+        ] + ($this->ref === [] ? [] : ['ref' => $this->ref]) + ($this->actor === null ? [] : ['actor' => $this->actor]);
     }
 
     /**
@@ -202,6 +232,10 @@ final readonly class Envelope
             }
             $files[] = $clean;
         }
+        $actor = $data['actor'] ?? null;
+        if ($actor !== null && (!\is_string($actor) || !Uuid::isValid($actor))) {
+            throw new EnvelopeException('actor: нужен GUID');
+        }
         $envelope = new self(
             $eventId,
             $opKey,
@@ -218,6 +252,7 @@ final readonly class Envelope
             $dependsOn,
             $files,
             $ref,
+            $actor,
         );
         if (!hash_equals(self::opKey($type, $guid, $op, $envelope->baseVersion, $fields, $ref), $opKey)) {
             throw new EnvelopeException('op_key: не совпадает с содержимым');

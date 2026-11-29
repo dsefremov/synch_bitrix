@@ -60,6 +60,7 @@ final class ServiceFactory
         (new Event(Module::ID, self::EVENT_COLLECT_HANDLERS, ['registry' => $this->handlers]))->send();
 
         $this->node = new Node($this->db, $this->config->nodeId, $this->config->peerNodeId, $this->config->primaryNode, $this->handlers, new SystemTimeSource());
+        $this->node->actAs = ActingUser::run(...);
         $this->node->signalSink = static function (string $code, string $message): void {
             AddMessage2Log(sprintf('[tasksync] сигнал %s: %s', $code, $message), Module::ID);
         };
@@ -67,7 +68,7 @@ final class ServiceFactory
         if (Option::get(Module::ID, 'enable_task_sync', 'Y') === 'Y' && Loader::includeModule('tasks') && Loader::includeModule('socialnetwork')) {
             $refs = new NodeRefs($this->node);
             $limit = (int) Option::get(Module::ID, 'autocreate_user_limit', (string) AutocreateLimit::DEFAULT_LIMIT);
-            $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit)));
+            $this->handlers->register(new UserHandler(new UserGatewayBitrix($this->config->nodeId), new AutocreateLimit($this->node->cursors, 'user', $limit, $this->node->bumpDepsEpoch(...))));
             $this->handlers->register(new GroupHandler(new GroupGatewayBitrix(), $refs));
             $this->handlers->register(new TaskHandler(new ClassicTaskGateway(), $refs));
         }

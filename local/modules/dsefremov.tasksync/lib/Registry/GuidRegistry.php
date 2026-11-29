@@ -46,4 +46,10 @@ interface GuidRegistry
 
     /** Слияние дубля: $aliasGuid отныне указывает на $mainGuid */
     public function addAlias(string $aliasGuid, string $mainGuid): void;
+
+    /** Основной GUID для псевдонима (сам GUID, если он не псевдоним), ADR-017 */
+    public function canonical(string $guid): string;
+
+    /** Локальный GUID уступает каноническому: ключ записи меняется, прежний GUID — псевдоним (ADR-017) */
+    public function rekey(string $oldGuid, string $canonicalGuid): GuidRecord;
 }

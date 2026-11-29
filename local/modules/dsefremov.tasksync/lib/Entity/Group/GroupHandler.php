@@ -58,11 +58,11 @@ final class GroupHandler implements MatchingHandler
         return $fields;
     }
 
-    public function match(array $fields): ?int
+    public function match(array $fields): array
     {
         $name = \is_string($fields['NAME'] ?? null) ? trim($fields['NAME']) : '';
 
-        return $name === '' ? null : $this->groups->findByName($name);
+        return $name === '' ? [] : $this->groups->findByName($name);
     }
 
     public function apply(?int $localId, array $fields): int

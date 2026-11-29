@@ -17,11 +17,14 @@ interface UserGateway
      */
     public function get(int $id): ?array;
 
-    public function findByXmlId(string $xmlId): ?int;
+    /** @return list<int> все кандидаты (ADR-017: однозначно — только один) */
+    public function findByXmlId(string $xmlId): array;
 
-    public function findByEmail(string $email): ?int;
+    /** @return list<int> */
+    public function findByEmail(string $email): array;
 
-    public function findByLogin(string $login): ?int;
+    /** @return list<int> */
+    public function findByLogin(string $login): array;
 
     /**
      * Создать без письма, со случайным паролем и указанной активностью

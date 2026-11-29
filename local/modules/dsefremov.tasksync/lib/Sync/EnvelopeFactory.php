@@ -72,6 +72,8 @@ final class EnvelopeFactory
                 $state->peerVersionSeen,
                 $snapshot === null ? $state->lastSyncedHash : ChangeRecorder::fingerprint($snapshot),
             ));
+            // автор изменения (ADR-018): GUID пользователя; неизвестного пир заменит техническим пользователем
+            $actor = $entry->actorId === null ? null : (new NodeRefs($node))->guidOf('user', $entry->actorId);
             $seq = $node->cursors->next('out_seq');
             $envelope = new Envelope(
                 Uuid::v4(),
@@ -89,6 +91,7 @@ final class EnvelopeFactory
                 $snapshot === null ? [] : $handler->dependencies($snapshot),
                 [],
                 $ref,
+                $actor,
             );
 
             return $node->outbox->freeze($entry->id, $seq, $envelope, $node->now());

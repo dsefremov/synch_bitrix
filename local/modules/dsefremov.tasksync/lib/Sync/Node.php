@@ -23,6 +23,7 @@ use Dsefremov\Tasksync\State\SqlStateStore;
 /** Связка служб одного стенда; без Битрикс (портал даёт Db и обработчики) */
 final class Node
 {
+    public const DEPS_EPOCH = 'deps_epoch';
     public readonly GuidRegistry $registry;
     public readonly SqlStateStore $state;
     public readonly SqlSetStore $sets;
@@ -38,6 +39,13 @@ final class Node
     public array $signals = [];
     /** @var (callable(string, string): void)|null приёмник сигналов портала (AddMessage2Log) */
     public $signalSink = null;
+    /**
+     * Применение входящего от имени пользователя (ADR-018): ID автора изменения, если он известен по GUID,
+     * иначе null — адаптер берёт технического пользователя (опция tech_user_id). Ядро — без обёртки.
+     *
+     * @var (\Closure(?int, \Closure(): array<string, mixed>): array<string, mixed>)|null
+     */
+    public ?\Closure $actAs = null;
 
     public function __construct(
         public readonly Db $db,
@@ -65,6 +73,12 @@ final class Node
     public function now(): int
     {
         return intdiv($this->time->nowMs(), 1000);
+    }
+
+    /** Здесь может появиться недостающая пиру зависимость: пир перепроверит ожидающие записи (ADR-019) */
+    public function bumpDepsEpoch(): void
+    {
+        $this->cursors->next(self::DEPS_EPOCH);
     }
 
     /** Сигнал администратору: таблица b_tasksync_signal + журнал портала (ARCH.md 3.11) */

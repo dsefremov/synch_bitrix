@@ -36,11 +36,11 @@ final class Worker
         private readonly int $batchSize = 50,
     ) {}
 
-    /** @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} */
+    /** @return array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool} */
     public function runOnce(): array
     {
         $now = $this->node->now();
-        $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'paused' => false, 'blocked' => false];
+        $stats = ['sent' => 0, 'retry' => 0, 'failed' => 0, 'dead' => 0, 'gaps' => 0, 'waiting' => 0, 'paused' => false, 'blocked' => false];
         Heartbeat::beat($this->node);
         if ($this->node->cursors->get('paused_until') > $now) {
             $stats['paused'] = true;
@@ -54,8 +54,15 @@ final class Worker
 
                 return $stats;
             }
+        } else {
+            $this->helloIfDue(); // раз в минуту: водяные знаки и deps_epoch пира (ADR-019)
         }
         $this->node->outbox->releaseStuck($now - self::STUCK_SECONDS, $now);
+        foreach ($this->node->outbox->expireWaiting($now) as $expired) {
+            ++$stats['dead'];
+            $this->node->dirty->add($expired->guid, $expired->entityType, SqlDirtyList::REASON_DEAD, $now);
+            $this->node->signal(SqlSignalLog::OUTBOX_DEAD, sprintf('outbox #%d (%s %s, seq %s) — dead: зависимость у пира не появилась за 7 дней; seq закрыт gap', $expired->id, $expired->entityType, $expired->guid, $expired->seq === null ? '-' : (string) $expired->seq));
+        }
         $entries = $this->node->outbox->claim($now, $this->batchSize);
         $factory = new EnvelopeFactory($this->node);
         $frozen = [];
@@ -108,6 +115,11 @@ final class Worker
             if (\in_array($status, [SqlInbox::APPLIED, SqlInbox::SKIPPED, SqlInbox::CONFLICT], true)) {
                 $this->node->outbox->markSent($entry->id, $now);
                 ++$stats['sent'];
+            } elseif ($status === SqlInbox::WAITING_DEP) {
+                ++$stats['waiting'];
+                if ($this->node->outbox->markWaitingDep($entry->id, $error, $now)) {
+                    $this->node->signal(SqlSignalLog::WAITING_DEP, sprintf('outbox #%d (%s %s, seq %d) ждёт у пира зависимость, которую там нельзя создать: %s; перепроверка раз в час, поток не блокируется', $entry->id, $entry->entityType, $entry->guid, (int) $entry->seq, $error));
+                }
             } elseif ($status === SqlInbox::FAILED) {
                 $this->node->outbox->markFailed($entry->id, $error, $now);
                 ++$stats['failed'];
@@ -171,7 +183,7 @@ final class Worker
 
     /**
      * @param array<string, OutboxEntry>                                         $frozen
-     * @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} $stats
+     * @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool} $stats
      */
     private function failBatch(array $frozen, PeerResponse $response, int $now, array &$stats): void
     {
@@ -193,7 +205,7 @@ final class Worker
         }
     }
 
-    /** @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, paused: bool, blocked: bool} $stats */
+    /** @param array{sent: int, retry: int, failed: int, dead: int, gaps: int, waiting: int, paused: bool, blocked: bool} $stats */
     private function retry(OutboxEntry $entry, string $error, int $now, array &$stats): void
     {
         if ($this->node->outbox->markRetry($entry->id, $error, $now, $this->backoff) !== SqlOutbox::DEAD) {

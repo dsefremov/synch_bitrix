@@ -46,20 +46,21 @@ final class UserHandler implements MatchingHandler
         return $fields;
     }
 
-    public function match(array $fields): ?int
+    public function match(array $fields): array
     {
         $user = self::normalize($fields);
-        if ($user['XML_ID'] !== '' && ($id = $this->users->findByXmlId($user['XML_ID'])) !== null) {
-            return $id;
+        // XML_ID → email → логин
+        if ($user['XML_ID'] !== '' && ($ids = $this->users->findByXmlId($user['XML_ID'])) !== []) {
+            return $ids;
         }
-        if ($user['EMAIL'] !== '' && ($id = $this->users->findByEmail($user['EMAIL'])) !== null) {
-            return $id;
+        if ($user['EMAIL'] !== '' && ($ids = $this->users->findByEmail($user['EMAIL'])) !== []) {
+            return $ids;
         }
-        if ($user['LOGIN'] !== '' && ($id = $this->users->findByLogin($user['LOGIN'])) !== null) {
-            return $id;
+        if ($user['LOGIN'] !== '') {
+            return $this->users->findByLogin($user['LOGIN']);
         }
 
-        return null;
+        return [];
     }
 
     public function apply(?int $localId, array $fields): int

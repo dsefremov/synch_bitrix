@@ -31,17 +31,17 @@ final class FakeUsers implements UserGateway
         return ['LOGIN' => $u['LOGIN'], 'EMAIL' => $u['EMAIL'], 'XML_ID' => $u['XML_ID'], 'NAME' => $u['NAME'], 'LAST_NAME' => $u['LAST_NAME'], 'ACTIVE' => $u['ACTIVE']];
     }
 
-    public function findByXmlId(string $xmlId): ?int
+    public function findByXmlId(string $xmlId): array
     {
         return $this->find('XML_ID', $xmlId);
     }
 
-    public function findByEmail(string $email): ?int
+    public function findByEmail(string $email): array
     {
         return $this->find('EMAIL', $email);
     }
 
-    public function findByLogin(string $login): ?int
+    public function findByLogin(string $login): array
     {
         return $this->find('LOGIN', $login);
     }
@@ -54,15 +54,20 @@ final class FakeUsers implements UserGateway
         return $id;
     }
 
-    /** @param 'XML_ID'|'EMAIL'|'LOGIN' $field */
-    private function find(string $field, string $value): ?int
+    /**
+     * @param 'XML_ID'|'EMAIL'|'LOGIN' $field
+     *
+     * @return list<int>
+     */
+    private function find(string $field, string $value): array
     {
+        $ids = [];
         foreach ($this->rows as $id => $u) {
-            if (strcasecmp($u[$field], $value) === 0) {
-                return $id;
+            if ($value !== '' && strcasecmp($u[$field], $value) === 0) {
+                $ids[] = $id;
             }
         }
 
-        return null;
+        return $ids;
     }
 }

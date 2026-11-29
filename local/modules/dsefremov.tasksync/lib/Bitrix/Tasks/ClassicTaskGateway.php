@@ -9,6 +9,7 @@ use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
 use Bitrix\Recyclebin\Recyclebin;
 use Bitrix\Tasks\Internals\TaskTable;
 use Bitrix\Tasks\Util\User;
+use Dsefremov\Tasksync\Bitrix\ActingUser;
 use Dsefremov\Tasksync\Entity\Task\TaskGateway;
 
 /**
@@ -27,6 +28,30 @@ final class ClassicTaskGateway implements TaskGateway
     private function admin(): int
     {
         return (int) User::getAdminId();
+    }
+
+    /**
+     * Изменение — от имени автора или технического пользователя (ADR-018); не хватило прав — от имени
+     * администратора портала (входящее изменение уже прошло проверку на стенде автора).
+     *
+     * @template T
+     *
+     * @param \Closure(int): T $call
+     *
+     * @return T
+     */
+    private function asActor(\Closure $call): mixed
+    {
+        $actor = ActingUser::id();
+        try {
+            return $call($actor);
+        } catch (\TasksException $e) {
+            if ($actor === $this->admin()) {
+                throw $e;
+            }
+
+            return $call($this->admin());
+        }
     }
 
     public function get(int $id): ?array
@@ -67,23 +92,23 @@ final class ClassicTaskGateway implements TaskGateway
     public function add(array $fields): int
     {
         $data = $this->toBitrix($fields);
-        $data += ['CREATED_BY' => $this->admin(), 'RESPONSIBLE_ID' => $this->admin()];
+        $data += ['CREATED_BY' => ActingUser::id(), 'RESPONSIBLE_ID' => ActingUser::id()];
 
-        return (int) \CTaskItem::add($data, $this->admin())->getId();
+        return $this->asActor(static fn(int $u): int => (int) \CTaskItem::add($data, $u)->getId());
     }
 
     public function update(int $id, array $fields): void
     {
         $data = $this->toBitrix($fields);
         if ($data !== []) {
-            (new \CTaskItem($id, $this->admin()))->update($data);
+            $this->asActor(static fn(int $u): bool => (new \CTaskItem($id, $u))->update($data) !== false);
         }
     }
 
     public function delete(int $id): void
     {
         try {
-            (new \CTaskItem($id, $this->admin()))->delete(); // штатно: в корзину
+            $this->asActor(static fn(int $u): bool => (new \CTaskItem($id, $u))->delete() !== false); // штатно: в корзину
         } catch (\TasksException) {
             // после восстановления из корзины в том же процессе CTaskItem видит устаревшие права (кэш модуля);
             // CTasks::Delete — тот же штатный путь удаления (событие OnBeforeTaskDelete → корзина)

@@ -13,7 +13,10 @@ interface MatchingHandler extends EntityHandler
     /**
      * @param array<string, mixed> $fields входящие поля
      *
-     * @return int|null локальный ID найденной сущности
+     * Правила по порядку; результат — кандидаты первого правила, давшего хоть одного (ADR-017).
+     * Однозначно — ровно один; 0 — автосоздание; больше одного — ручное разрешение.
+     *
+     * @return list<int> локальные ID кандидатов
      */
-    public function match(array $fields): ?int;
+    public function match(array $fields): array;
 }
