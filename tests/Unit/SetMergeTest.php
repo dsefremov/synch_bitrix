@@ -47,6 +47,26 @@ final class SetMergeTest extends TestCase
 
         self::assertSame(['b', 'c'], $this->sorted($p->a->notes->get($idA)['TAGS'] ?? []));
         self::assertSame(['b', 'c'], $this->sorted($p->b->notes->get($idB)['TAGS'] ?? []), 'убранное A не вернулось');
+        $guid = $p->a->guidOf($idA);
+        self::assertSame([], array_merge($p->a->node->conflicts->forGuid($guid), $p->b->node->conflicts->forGuid($guid)), 'уже известное состояние элемента — не конфликт');
+    }
+
+    public function testKnownOldStateOfElementIsNotAConflict(): void
+    {
+        $p = new Pair();
+        $idA = $p->a->notes->add('Теги', '', ['infra', 'q4']);
+        $p->sync();
+        $guid = $p->a->guidOf($idA);
+        $idB = (int) $p->b->localIdOf($guid);
+
+        $p->advance(5);
+        $p->a->notes->update($idA, ['TAGS' => ['infra', 'q4', 'срочно']]); // A: +срочно (infra@t0 едет в конверте)
+        $p->b->notes->update($idB, ['TAGS' => ['q4']]);                     // B: −infra, ещё не доставлено
+        $p->sync();
+
+        self::assertSame(['q4', 'срочно'], $this->sorted($p->a->notes->get($idA)['TAGS'] ?? []));
+        self::assertSame(['q4', 'срочно'], $this->sorted($p->b->notes->get($idB)['TAGS'] ?? []));
+        self::assertSame([], array_merge($p->a->node->conflicts->forGuid($guid), $p->b->node->conflicts->forGuid($guid)), 'infra@t0 B уже видел — не параллельная правка');
     }
 
     public function testOppositeOpsOnSameElementLatestWinsAndLogged(): void

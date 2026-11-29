@@ -86,4 +86,5 @@ $out['cursors'] = $db->fetchAll('SELECT NAME, VALUE FROM b_tasksync_cursor ORDER
 $out['conflicts'] = $db->fetchAll('SELECT FIELD, RULE_CODE, WINNER_HLC, LOSER_HLC, LOSER_VALUE FROM b_tasksync_conflict_log ORDER BY ID');
 $out['dirty'] = $db->fetchAll('SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, REASON FROM b_tasksync_dirty ORDER BY SINCE');
 $out['signals'] = $db->fetchAll('SELECT CODE, MESSAGE FROM b_tasksync_signal ORDER BY ID');
+$out['sets'] = $db->fetchAll('SELECT LOWER(HEX(GUID)) AS GUID, FIELD, ELEM, PRESENT, HLC FROM b_tasksync_set_state ORDER BY GUID, FIELD, ELEM');
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";

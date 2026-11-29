@@ -33,12 +33,12 @@ final class SetMerge
             $hash = SqlSetStore::hash($element);
             $seen[$hash] = true;
             if (!isset($known[$hash]) || !$known[$hash]['p']) {
-                $node->sets->save($guid, $field, $element, true, $hlc ??= $node->clock->now());
+                $node->sets->save($guid, $field, $element, true, $hlc ??= $node->clock->now(), $known[$hash]['base'] ?? null);
             }
         }
         foreach ($known as $hash => $state) {
             if ($state['p'] && !isset($seen[$hash])) {
-                $node->sets->save($guid, $field, $state['e'], false, $hlc ??= $node->clock->now());
+                $node->sets->save($guid, $field, $state['e'], false, $hlc ??= $node->clock->now(), $state['base']);
             }
         }
     }
@@ -72,25 +72,28 @@ final class SetMerge
         $known = $node->sets->elements($guid, $field);
         foreach (self::parse($incoming, $fieldHlc, $known) as $hash => $remote) {
             $mine = $known[$hash] ?? null;
+            // параллельно: своя правка элемента ещё не доставлена, а пир менял его после известного нам состояния
+            $concurrent = $mine !== null && $mine['p'] !== $remote['p'] && $unsentLocal && $mine['hlc']->node === $node->nodeId
+                && ($mine['base'] === null || $remote['hlc']->compare($mine['base']) > 0);
             if ($mine !== null && !$node->resolver->remoteWins($mine['hlc'], $remote['hlc'])) {
-                if ($mine['p'] !== $remote['p'] && $unsentLocal && $mine['hlc']->node === $node->nodeId) {
+                if ($concurrent) {
                     $node->conflicts->record($guid, $entityType, $field, SqlConflictLog::RULE_SET_ELEMENT, $mine['hlc'], $remote['hlc'], ['e' => $remote['e'], 'p' => $remote['p']]);
                     ++$conflicts;
                 }
                 continue;
             }
-            if ($mine !== null && $mine['p'] !== $remote['p'] && $unsentLocal && $mine['hlc']->node === $node->nodeId) {
+            if ($concurrent) {
                 $node->conflicts->record($guid, $entityType, $field, SqlConflictLog::RULE_SET_ELEMENT, $remote['hlc'], $mine['hlc'], ['e' => $mine['e'], 'p' => $mine['p']]);
                 ++$conflicts;
             }
-            $node->sets->save($guid, $field, $remote['e'], $remote['p'], $remote['hlc']);
+            $node->sets->save($guid, $field, $remote['e'], $remote['p'], $remote['hlc'], $remote['hlc']);
             $known[$hash] = $remote;
         }
         // локальные элементы, которых нет в реестре множеств (сущность до включения слияния), сохраняются
         foreach ($local ?? [] as $element) {
             $hash = SqlSetStore::hash($element);
             if (!isset($known[$hash])) {
-                $known[$hash] = ['e' => $element, 'p' => true, 'hlc' => $fieldHlc];
+                $known[$hash] = ['e' => $element, 'p' => true, 'hlc' => $fieldHlc, 'base' => null];
             }
         }
         $out = [];
@@ -120,9 +123,9 @@ final class SetMerge
     }
 
     /**
-     * @param array<string, array{e: mixed, p: bool, hlc: Hlc}> $known
+     * @param array<string, array{e: mixed, p: bool, hlc: Hlc, base: ?Hlc}> $known
      *
-     * @return array<string, array{e: mixed, p: bool, hlc: Hlc}>
+     * @return array<string, array{e: mixed, p: bool, hlc: Hlc, base: ?Hlc}>
      */
     private static function parse(mixed $incoming, Hlc $fieldHlc, array $known): array
     {
@@ -136,18 +139,18 @@ final class SetMerge
                 if (!\is_array($s) || !\array_key_exists('e', $s) || !\is_bool($s['p'] ?? null) || !\is_string($s['hlc'] ?? null)) {
                     continue;
                 }
-                $out[SqlSetStore::hash($s['e'])] = ['e' => $s['e'], 'p' => $s['p'], 'hlc' => Hlc::parse($s['hlc'])];
+                $out[SqlSetStore::hash($s['e'])] = ['e' => $s['e'], 'p' => $s['p'], 'hlc' => Hlc::parse($s['hlc']), 'base' => null];
             }
 
             return $out;
         }
         // простой список: всё перечисленное есть; известные элементы, которых нет в списке, убраны (с меткой поля)
         foreach ($incoming as $element) {
-            $out[SqlSetStore::hash($element)] = ['e' => $element, 'p' => true, 'hlc' => $fieldHlc];
+            $out[SqlSetStore::hash($element)] = ['e' => $element, 'p' => true, 'hlc' => $fieldHlc, 'base' => null];
         }
         foreach ($known as $hash => $state) {
             if (!isset($out[$hash])) {
-                $out[$hash] = ['e' => $state['e'], 'p' => false, 'hlc' => $fieldHlc];
+                $out[$hash] = ['e' => $state['e'], 'p' => false, 'hlc' => $fieldHlc, 'base' => null];
             }
         }
 

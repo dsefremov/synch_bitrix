@@ -143,6 +143,19 @@ st $A heartbeat_age '{"seconds":400}' >/dev/null
 work $B --hello   # подписанный hello с $B — $A проверяет пульс в эндпоинте
 echo "signals $A: $(st $A state | q "[x['MESSAGE'] for x in d['signals'] if x['CODE']=='worker_heartbeat_missing']")"
 
+step "14a. Теги — множество: параллельные «добавить»/«убрать» на обоих стендах сливаются (ARCH 3.3, ADR-015)"
+GS=$(st $A add '{"title":"множество тегов","tags":["infra","q4"]}' | q "d['guid']"); work $A
+st $A update "{\"guid\":\"$GS\",\"fields\":{\"TAGS\":[\"infra\",\"q4\",\"срочно\"]}}" >/dev/null  # A: +срочно
+sleep 1
+st $B update "{\"guid\":\"$GS\",\"fields\":{\"TAGS\":[\"infra\",\"b-тег\"]}}" >/dev/null           # B позже: +b-тег, −q4
+work $A; work $B; work $A
+for s in $A $B; do echo "tags $s: $(st $s state | q "[sorted(n['TAGS']) for n in d['notes'] if n['TITLE']=='множество тегов']")"; done
+echo "set_state $B: $(st $B state | q "[(x['ELEM'], x['PRESENT']) for x in d['sets'] if x['GUID']==sys.argv[2].replace('-','')]" "$GS")"
+echo "при LWW списка победил бы список $B без «срочно»; конфликтов set_element нет — элементы разные:"
+for s in $A $B; do echo "conflicts $s: $(st $s state | q "[c['RULE_CODE'] for c in d['conflicts'] if c['RULE_CODE']=='set_element']")"; done
+
 step "15. Итог: очереди пусты (кроме имитированного dead), состояние совпадает"
 for s in $A $B; do echo "$s outbox: $(st $s state | q "sorted(set(o['STATUS'] for o in d['outbox']))")"; done
-diff <(notes $A | python3 -c "import sys,ast; print(sorted(t for t in ast.literal_eval(sys.stdin.read()) if t[0]!='не доедет (dead)'))") <(notes $B | python3 -c "import sys,ast; print(sorted(ast.literal_eval(sys.stdin.read())))") && echo "заметки на $A и $B совпадают (dead-заметка на $B ждёт сверки этапа 5 — она в списке dirty)"
+# теги — множество: порядок элементов не значим (ADR-015)
+norm() { python3 -c "import sys,ast; print(sorted((t[0], t[1], sorted(t[2])) for t in ast.literal_eval(sys.stdin.read()) if t[0]!=sys.argv[1]))" "$1"; }
+diff <(notes $A | norm 'не доедет (dead)') <(notes $B | norm '-') && echo "заметки на $A и $B совпадают (dead-заметка на $B ждёт сверки этапа 5 — она в списке dirty)"
