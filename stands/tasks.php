@@ -116,7 +116,7 @@ $run = static function (\Closure $fn) use ($args, $userId): void {
 // таблицы модуля (номер схемы — сохраняется: иначе миграция сочтёт портал версией 0.1.x)
 $forget = static function (\Dsefremov\Tasksync\Db\Db $db, ?\Dsefremov\Tasksync\Sync\EpochMarker $marker): void {
     $marker?->clear(); // метка эпохи (#29): иначе пустые таблицы выглядели бы восстановлением из бэкапа
-    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run'] as $t) {
+    foreach (['guid', 'guid_alias', 'state', 'field_state', 'outbox', 'inbox', 'conflict_log', 'nonce', 'signal', 'dirty', 'set_state', 'owner', 'file_job', 'stamp_progress', 'match_candidate', 'initial_run', 'run'] as $t) {
         $db->execute('DELETE FROM b_tasksync_' . $t);
     }
     $db->execute("DELETE FROM b_tasksync_cursor WHERE NAME <> 'schema_version'");
@@ -306,7 +306,12 @@ switch ($action) {
         break;
     case 'dead': // только для стендов: исчерпанные попытки у замороженных записей outbox (как stub.php dead, ADR-012)
         $out['dead'] = [];
+        // {"type":"user"} — только записи этого типа (этап 6: потерянная зависимость задачи)
+        $deadType = isset($args['type']) ? (string) $args['type'] : null;
         foreach ($s->db->fetchAll("SELECT ID, LOWER(HEX(GUID)) AS H, ENTITY_TYPE FROM b_tasksync_outbox WHERE STATUS = 'pending' AND SEQ IS NOT NULL") as $row) {
+            if ($deadType !== null && $row['ENTITY_TYPE'] !== $deadType) {
+                continue;
+            }
             $status = $s->node->outbox->markRetry((int) $row['ID'], 'стенд: попытки исчерпаны (имитация)', $s->node->now(), new \Dsefremov\Tasksync\Queue\Backoff(maxAttempts: 1));
             if ($status === 'dead') {
                 $s->node->dirty->add(\Dsefremov\Tasksync\Guid\Uuid::fromBinary((string) hex2bin((string) $row['H'])), (string) $row['ENTITY_TYPE'], 'dead', $s->node->now());
@@ -315,8 +320,8 @@ switch ($action) {
             }
         }
         break;
-    case 'option': // опции догонки (#28, #29) — только из белого списка: {"name":"outbox_max_rows","value":"10"}
-        $allowed = ['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb'];
+    case 'option': // опции догонки и сверки (#28–#30) — только из белого списка: {"name":"outbox_max_rows","value":"10"}
+        $allowed = ['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb', 'reconcile_at', 'dependency_request_minutes'];
         if (!in_array($args['name'] ?? '', $allowed, true)) {
             fwrite(STDERR, 'option: допустимо ' . implode(', ', $allowed) . "\n");
             exit(1);
@@ -344,10 +349,19 @@ switch ($action) {
             $child->delete(\Bitrix\Disk\SystemUser::SYSTEM_USER_ID);
         }
         \Bitrix\Main\Config\Option::set('dsefremov.tasksync', 'max_file_size_mb', '100');
-        foreach (['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb'] as $name) {
+        foreach (['outbox_max_rows', 'outbox_retention_days', 'outbox_max_mb', 'reconcile_at', 'dependency_request_minutes'] as $name) {
             \Bitrix\Main\Config\Option::delete('dsefremov.tasksync', ['name' => $name]);
         }
         $forget($s->db, $s->node->epochMarker);
+        break;
+    case 'raw_title': // этап 6: правка названия задачи напрямую в БД, в обход событий (расхождение для сверки): {"guid","title"}
+        $id = $taskByGuid($args);
+        \Bitrix\Main\Application::getConnection()->queryExecute('UPDATE b_tasks SET TITLE = \'' . \Bitrix\Main\Application::getConnection()->getSqlHelper()->forSql((string) $args['title']) . '\' WHERE ID = ' . $id);
+        if (class_exists(\Bitrix\Tasks\Internals\Registry\TaskRegistry::class) && method_exists(\Bitrix\Tasks\Internals\Registry\TaskRegistry::class, 'drop')) {
+            \Bitrix\Tasks\Internals\Registry\TaskRegistry::getInstance()->drop($id);
+        }
+        $GLOBALS['CACHE_MANAGER']->ClearByTag('tasks_' . $id);
+        $out['raw_title'] = $id;
         break;
     case 'forget': // «модуль только что поставлен на портал с данными»: таблицы модуля пусты, данные портала — на месте
         $forget($s->db, $s->node->epochMarker);
@@ -403,5 +417,8 @@ $out['pair'] = [];
 foreach ($db->fetchAll("SELECT NAME, VALUE FROM b_tasksync_cursor WHERE NAME IN ('restore_epoch', 'resync_required', 'resync_dry_run_at', 'out_seq', 'outbox_warned') OR NAME LIKE 'applied_seq%' OR NAME LIKE 'peer_acked_seq%' OR NAME LIKE 'peer_restore_epoch%'") as $c) {
     $out['pair'][$c['NAME']] = (int) $c['VALUE'];
 }
+// этап 6: прогоны сверки/пересинхронизации и ожидающие зависимость
+$out['runs'] = (new \Dsefremov\Tasksync\Sync\RunLog($db))->recent(10);
+$out['inbox_parked'] = $db->fetchAll("SELECT EVENT_ID, ENTITY_TYPE, LOWER(HEX(GUID)) AS GUID, PARKED_SINCE, REQUESTED_AT FROM b_tasksync_inbox WHERE STATUS = 'parked'");
 $out['registry'] = $db->fetchAll("SELECT LOWER(HEX(GUID)) AS GUID, ENTITY_TYPE, LOCAL_ID, ORIGIN_NODE, STATE FROM b_tasksync_guid ORDER BY ID");
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), "\n";
