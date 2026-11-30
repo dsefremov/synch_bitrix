@@ -10,7 +10,8 @@
 local/modules/dsefremov.tasksync/   модуль: include.php, install/ (установщик, version.php, SQL), lib/, lang/, options.php
 tests/Unit/, tests/Support/         unit-тесты без живого Битрикс (SQLite по тому же install.sql, два стенда в памяти)
 docs/decisions.md                   архитектурные решения (ADR): прототипы и ядро
-docs/handlers.md                    как добавить синхронизируемую сущность (обработчик + событие модуля)
+docs/handlers.md                    краткая шпаргалка: интерфейс EntityHandler и событие модуля
+docs/adding-entity.md               как добавить новую синхронизируемую сущность (полный чеклист)
 prototypes/                         прототипы этапа 1 на стендах (#5–#12), итоги — prototypes/README.md
 stands/                             два стенда env-docker для разработки и тестов — см. stands/README.md
 .settings_extra.php.example         пример секретов модуля (настоящий /bitrix/.settings_extra.php — не в git)
