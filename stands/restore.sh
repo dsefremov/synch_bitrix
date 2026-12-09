@@ -20,13 +20,23 @@ STANDS=(b24a b24b)
 log() { echo "[$(date +%T)] $*"; }
 unset DOCKER_HOST; export DOCKER="sudo -n docker"; D=$DOCKER
 
-if [ -n "${1:-}" ]; then B=$(cd "$1" && pwd); else
-    B=$(ls -1d "$BACKUP_ROOT"/2[0-9][0-9][0-9]*/ 2>/dev/null | sed 's#/$##' | while read -r d; do [ -f "$d/.complete" ] && echo "$d"; done | sort | tail -1)
+# целый бэкап: есть .complete, db и www обоих стендов, нет *.part, сходятся SHA256SUMS
+intact() { local d=$1 S
+    [ -f "$d/.complete" ] && [ -f "$d/SHA256SUMS" ] || return 1
+    ls "$d"/*.part >/dev/null 2>&1 && return 1
+    for S in "${STANDS[@]}"; do [ -f "$d/$S-www.tar.gz" ] && [ -f "$d/$S-db.sql.gz" ] || return 1; done
+    ( cd "$d" && sha256sum --quiet -c SHA256SUMS ) >/dev/null 2>&1
+}
+if [ -n "${1:-}" ]; then
+    B=$(cd "$1" && pwd); intact "$B" || { echo "бэкап $B неполный или повреждён" >&2; exit 1; }
+else   # самый свежий ЦЕЛЫЙ (неполные и битые пропускаются)
+    B=""
+    for d in $(ls -1d "$BACKUP_ROOT"/2[0-9][0-9][0-9]*/ 2>/dev/null | sed 's#/$##' | sort -r); do
+        if intact "$d"; then B=$d; break; else echo "пропуск: $d — неполный или повреждён" >&2; fi
+    done
+    [ -n "$B" ] || { echo "нет целого бэкапа в $BACKUP_ROOT" >&2; exit 1; }
 fi
-[ -n "$B" ] && [ -f "$B/.complete" ] || { echo "нет полного бэкапа (каталог с .complete) в $BACKUP_ROOT" >&2; exit 1; }
-for S in "${STANDS[@]}"; do [ -f "$B/$S-www.tar.gz" ] && [ -f "$B/$S-db.sql.gz" ] || { echo "в $B нет файлов $S" >&2; exit 1; }; done
 log "бэкап: $B"; sed 's/^/    /' "$B/MANIFEST.txt" 2>/dev/null || true
-( cd "$B" && sha256sum --quiet -c SHA256SUMS ) || { echo "контрольные суммы бэкапа не сходятся" >&2; exit 1; }
 [ -d "$REPO_DIR/stands" ] || { echo "нет $REPO_DIR/stands (репозиторий synch_bitrix)" >&2; exit 1; }
 PAIR_KEY_ID=${PAIR_KEY_ID:-$(for f in $(ls -1t "$STANDS_DIR"/pair/*.secret 2>/dev/null); do grep -qxE '[0-9a-f]{64}' "$f" && { basename "$f" .secret; break; }; done)}
 [ -n "$PAIR_KEY_ID" ] || { echo "нет ключа HMAC пары в $STANDS_DIR/pair (*.secret, 64 hex) — восстановить файл ключа или создать новый: stands/pair.sh b24a b24b <id>" >&2; exit 1; }

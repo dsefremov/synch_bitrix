@@ -108,8 +108,8 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 стенда без .git) — в `/workspace/stands-backup/<ГГГГММДД-ЧЧММ>[-метка]/` (700/600: внутри пароли БД и ключ лицензии, не коммитить).
 
 ```bash
-stands/backup.sh [метка]      # оба стенда, ~5 мин, ~3 ГБ; KEEP=5 последних
-stands/restore.sh [каталог]   # одна команда: Docker (apt + dockerd), firewall.sh, setup.sh, файлы+БД,
+stands/backup.sh [метка]      # оба стенда, ~8 мин, ~3 ГБ; *.part → переименование, ничего не удаляет (KEEP=N)
+stands/restore.sh [каталог]   # самый свежий ЦЕЛЫЙ бэкап; одна команда: Docker (apt + dockerd), firewall.sh, setup.sh, файлы+БД,
                               # trust.sh, pair.sh (ключ из /workspace/b24-stands/pair), cron.sh, epoch_marker_path, проверки
 ```
 Рабочие копии скриптов и подробности — `/workspace/stands-backup/scripts/`, `/workspace/stands-backup/README.md`.
