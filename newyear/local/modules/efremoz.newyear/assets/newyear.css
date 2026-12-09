@@ -1,0 +1,108 @@
+/* efremoz.newyear — «Новогоднее настроение». Все слои pointer-events:none, кроме кнопки-снежинки. */
+
+/* Снег: canvas поверх страницы */
+#efremoz-newyear-snow {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none !important;
+    z-index: 2147483000;
+    opacity: 0.75;
+}
+
+/* Гирлянда вдоль верхней панели портала */
+#efremoz-newyear-garland {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 34px;
+    pointer-events: none !important;
+    z-index: 2147483001;
+    overflow: visible;
+}
+#efremoz-newyear-garland .eny-wire {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 100%;
+    background-repeat: repeat-x;
+    background-size: 120px 34px;
+    /* провод с провисанием между креплениями */
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='34' viewBox='0 0 120 34'%3E%3Cpath d='M0 2 Q60 26 120 2' fill='none' stroke='%232f5d3a' stroke-width='2'/%3E%3C/svg%3E");
+}
+#efremoz-newyear-garland .eny-bulb {
+    position: absolute;
+    width: 9px;
+    height: 13px;
+    margin-left: -4.5px;
+    border-radius: 50% 50% 45% 45%;
+    background: var(--eny-color, #ffd34d);
+    box-shadow: 0 0 6px 2px var(--eny-color, #ffd34d), 0 0 14px 4px var(--eny-color, #ffd34d);
+    opacity: 0.35;
+    animation: eny-blink 1.6s ease-in-out infinite;
+    animation-delay: var(--eny-delay, 0s);
+}
+#efremoz-newyear-garland .eny-bulb::before {
+    content: "";
+    position: absolute;
+    top: -3px;
+    left: 2.5px;
+    width: 4px;
+    height: 3px;
+    background: #3a3a3a;
+    border-radius: 1px;
+}
+@keyframes eny-blink {
+    0%, 100% { opacity: 0.3; filter: brightness(0.7); }
+    50% { opacity: 1; filter: brightness(1.25); }
+}
+
+/* Кнопка-снежинка */
+#efremoz-newyear-toggle {
+    position: fixed;
+    right: 14px;
+    bottom: 84px;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: 1px solid rgba(120, 160, 200, 0.55);
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.88);
+    color: #2f7fc1;
+    font-size: 22px;
+    line-height: 36px;
+    text-align: center;
+    cursor: pointer;
+    z-index: 2147483002;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    pointer-events: auto;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+#efremoz-newyear-toggle:hover { background: #fff; }
+#efremoz-newyear-toggle.eny-off { color: #9aa5ad; opacity: 0.7; }
+#efremoz-newyear-toggle.eny-off::after {
+    content: "";
+    position: absolute;
+    left: 7px;
+    right: 7px;
+    top: 18px;
+    height: 2px;
+    background: #c0392b;
+    transform: rotate(-45deg);
+    border-radius: 1px;
+}
+
+@media (max-width: 767px) {
+    #efremoz-newyear-toggle { right: 10px; bottom: 76px; width: 34px; height: 34px; font-size: 19px; line-height: 32px; }
+    #efremoz-newyear-snow { opacity: 0.65; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #efremoz-newyear-snow,
+    #efremoz-newyear-garland { display: none !important; }
+    #efremoz-newyear-garland .eny-bulb { animation: none !important; }
+}
