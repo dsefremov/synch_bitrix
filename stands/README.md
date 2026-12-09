@@ -35,6 +35,11 @@ nginx ходит в свой php по имени контейнера (`<сте�
 
 ## Версии (фактические, 29.11.2026)
 
+> 09.12.2026 стенды восстановлены после замены машины из бэкапа 29.11 (до лицензии) и снова обновлены штатным updater
+> до «Рекомендуемые обновления: нет». Сервер обновлений к этому времени отдаёт более новые версии, чем 29.11
+> (конкретную версию updater поставить не умеет): main 26.1200.0, tasks 26.1300.0, rest 26.1300.0, im 26.1500.0,
+> disk 26.1800.400 — не ниже минимумов ARCH. Таблица ниже — состояние на 29.11.
+
 | Компонент | b24a и b24b | ARCH.md 6 |
 |---|---|---|
 | PHP | 8.4.28 (`quay.io/bitrix24/php:8.4.28-fpm-v1-alpine`) | 8.4.28 ✔ |
@@ -96,6 +101,20 @@ stands/module.sh  b24a install && stands/module.sh b24b install
 
 Остановить/запустить: `cd /workspace/b24-stands/b24a && docker compose stop|start`.
 Пароль администратора портала (логин `admin`): `/workspace/b24-stands/<стенд>/.bx-admin-password`.
+
+## Бэкап и восстановление стендов (после замены машины)
+
+Тома Docker (`/var/lib/docker`) при замене box теряются, `/workspace` — нет. Бэкапы обоих стендов (БД, том www, каталог
+стенда без .git) — в `/workspace/stands-backup/<ГГГГММДД-ЧЧММ>[-метка]/` (700/600: внутри пароли БД и ключ лицензии, не коммитить).
+
+```bash
+stands/backup.sh [метка]      # оба стенда, ~5 мин, ~3 ГБ; KEEP=5 последних
+stands/restore.sh [каталог]   # одна команда: Docker (apt + dockerd), firewall.sh, setup.sh, файлы+БД,
+                              # trust.sh, pair.sh (ключ из /workspace/b24-stands/pair), cron.sh, epoch_marker_path, проверки
+```
+Рабочие копии скриптов и подробности — `/workspace/stands-backup/scripts/`, `/workspace/stands-backup/README.md`.
+`stands/restore-data.sh <стенд> <каталог>` — только файлы и БД в поднятый стенд (пароль пользователя БД — из восстановленного
+`.settings.php`); `stands/set-admin-password.sh <стенд>` — пароль admin из `.bx-admin-password`.
 
 ## Ядро синхронизации на стендах (этап 2)
 
