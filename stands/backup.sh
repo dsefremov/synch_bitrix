@@ -36,8 +36,9 @@ for S in $STANDS; do
       echo implode(" ",$o);' 2>/dev/null || echo "версии не прочитаны")
     echo "$S: $V" >> "$OUT/MANIFEST.txt"
 done
-chmod 600 "$OUT"/*
-( cd "$OUT" && sha256sum *.gz > SHA256SUMS ) && chmod 600 "$OUT/SHA256SUMS"
+# только свои файлы: в /workspace рядом могут временно появляться чужие служебные копии (*.box-store-snap-*)
+F=(MANIFEST.txt); for S in $STANDS; do for k in db.sql.gz www.tar.gz standdir.tar.gz; do [ -f "$OUT/$S-$k" ] && F+=("$S-$k"); done; done
+( cd "$OUT" && chmod 600 "${F[@]}" && sha256sum "${F[@]:1}" > SHA256SUMS && chmod 600 SHA256SUMS )
 touch "$OUT/.complete"
 ls -la "$OUT" | sed 1d
 if [ "$KEEP" -gt 0 ]; then
