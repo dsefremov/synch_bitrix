@@ -1,4 +1,4 @@
-/* efremoz.newyear — «Новогоднее настроение». Все слои pointer-events:none, кроме кнопки-снежинки. */
+/* efremoz.newyear — «Новогоднее настроение». Все слои pointer-events:none, кроме капсулы с кнопкой-снежинкой и меню. */
 
 /* Снег: canvas поверх страницы */
 #efremoz-newyear-snow {
@@ -60,49 +60,185 @@
     50% { opacity: 1; filter: brightness(1.25); }
 }
 
-/* Кнопка-снежинка */
-#efremoz-newyear-toggle {
+/* Капсула: стрелка (меню стиля) + кнопка-снежинка. Позиция по умолчанию справа внизу, JS уточняет её от visualViewport. */
+#efremoz-newyear-ui {
+    --eny-h: 38px;
     position: fixed;
     right: 14px;
     bottom: 84px;
-    width: 38px;
-    height: 38px;
-    padding: 0;
+    height: var(--eny-h);
+    display: flex;
+    align-items: center;
     border: 1px solid rgba(120, 160, 200, 0.55);
-    border-radius: 50%;
+    border-radius: calc(var(--eny-h) / 2);
     background: rgba(255, 255, 255, 0.88);
-    color: #2f7fc1;
-    font-size: 22px;
-    line-height: 36px;
-    text-align: center;
-    cursor: pointer;
-    z-index: 2147483002;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    z-index: 2147483002;
     pointer-events: auto;
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
+    box-sizing: border-box;
+}
+#efremoz-newyear-ui.eny-m { --eny-h: 34px; right: 10px; bottom: 76px; }
+#efremoz-newyear-ui.eny-open { box-shadow: 0 0 0 3px rgba(47, 127, 193, 0.45), 0 2px 8px rgba(0, 0, 0, 0.18); }
+
+#efremoz-newyear-ui button {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    touch-action: manipulation;
+    box-sizing: border-box;
+}
+
+/* стрелка: ⌃ вверх, при открытом меню ⌄ */
+#efremoz-newyear-arrow {
+    width: 32px;
+    height: calc(var(--eny-h) - 2px);
+    border-radius: 999px 0 0 999px;
+    color: #2f7fc1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+}
+#efremoz-newyear-arrow svg { transition: transform .15s ease; }
+#efremoz-newyear-ui.eny-open #efremoz-newyear-arrow svg { transform: rotate(180deg); }
+#efremoz-newyear-arrow:hover { background: rgba(47, 127, 193, 0.1); }
+/* на тач-экране зона нажатия 44×44: невидимый отступ слева, сверху и снизу; зоны стрелки и ❄ не пересекаются */
+#efremoz-newyear-ui.eny-m #efremoz-newyear-arrow { width: 36px; }
+#efremoz-newyear-ui.eny-m #efremoz-newyear-arrow::after {
+    content: "";
+    position: absolute;
+    left: -8px;
+    right: 0;
+    top: -5px;
+    bottom: -5px;
+}
+
+#efremoz-newyear-toggle {
+    position: relative;
+    width: calc(var(--eny-h) - 2px);
+    height: calc(var(--eny-h) - 2px);
+    border-left: 1px solid rgba(120, 160, 200, 0.45) !important;
+    border-radius: 0 999px 999px 0;
+    color: #2f7fc1;
+    font-size: 22px;
+    line-height: 1;
+    text-align: center;
 }
 #efremoz-newyear-toggle:hover { background: #fff; }
 #efremoz-newyear-toggle.eny-off { color: #9aa5ad; opacity: 0.7; }
 #efremoz-newyear-toggle.eny-off::after {
     content: "";
     position: absolute;
-    left: 7px;
-    right: 7px;
-    top: 18px;
+    left: 8px;
+    right: 8px;
+    top: 50%;
     height: 2px;
+    margin-top: -1px;
     background: #c0392b;
     transform: rotate(-45deg);
     border-radius: 1px;
 }
+#efremoz-newyear-ui.eny-m #efremoz-newyear-toggle { font-size: 19px; }
+#efremoz-newyear-ui.eny-m #efremoz-newyear-toggle::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: -5px;
+    top: -5px;
+    bottom: -5px;
+}
+#efremoz-newyear-ui button:focus-visible { outline: 2px solid #2f7fc1; outline-offset: 1px; }
+
+/* подсказка при наведении (только на десктопе с мышью, пока меню закрыто) */
+#efremoz-newyear-ui .eny-tip {
+    display: none;
+    position: absolute;
+    right: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: rgba(20, 30, 50, 0.92);
+    color: #fff;
+    font: 12px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+}
+@media (hover: hover) {
+    #efremoz-newyear-ui:not(.eny-open):not(.eny-m):hover .eny-tip { display: block; }
+}
+
+/* меню выбора стиля: открывается вверх от капсулы */
+#efremoz-newyear-menu {
+    position: absolute;
+    right: -1px;
+    bottom: calc(100% + 10px);
+    width: 296px;
+    max-width: calc(100vw - 20px);
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: 14px;
+    background: #fff;
+    color: #1f2d3d;
+    box-shadow: 0 8px 30px rgba(0, 20, 60, 0.35);
+    font: 14px/1.25 "Helvetica Neue", Helvetica, Arial, sans-serif;
+    box-sizing: border-box;
+}
+#efremoz-newyear-menu[hidden] { display: none; }
+#efremoz-newyear-ui.eny-m #efremoz-newyear-menu { width: 272px; }
+#efremoz-newyear-menu .eny-menu-title {
+    padding: 6px 10px 4px;
+    color: #7d8c96;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+#efremoz-newyear-menu .eny-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 42px;
+    padding: 0 10px 0 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+}
+#efremoz-newyear-ui.eny-m #efremoz-newyear-menu .eny-item { height: 44px; }
+#efremoz-newyear-menu .eny-item:hover { background: #f1f6fb; }
+#efremoz-newyear-menu .eny-item.eny-selected { background: #e3f1ff; border-color: #cfe5fb; }
+#efremoz-newyear-menu .eny-prev { width: 32px; height: 32px; border-radius: 8px; flex: none; }
+#efremoz-newyear-menu .eny-name { flex: 1; margin-left: 12px; display: flex; flex-direction: column; min-width: 0; }
+#efremoz-newyear-menu .eny-name b { font-weight: 600; font-size: 14px; }
+#efremoz-newyear-menu .eny-name i { font-style: normal; font-size: 11px; color: #7d8c96; margin-top: 1px; }
+#efremoz-newyear-menu .eny-check { width: 18px; height: 18px; flex: none; visibility: hidden; }
+#efremoz-newyear-menu .eny-selected .eny-check { visibility: visible; }
+#efremoz-newyear-menu .eny-check svg { display: block; }
+#efremoz-newyear-menu .eny-menu-hint {
+    margin: 6px 4px 2px;
+    padding: 8px 6px 4px;
+    border-top: 1px solid #e6edf3;
+    color: #7d8c96;
+    font-size: 12px;
+    line-height: 1.35;
+}
 
 @media (max-width: 767px) {
-    #efremoz-newyear-toggle { right: 10px; bottom: 76px; width: 34px; height: 34px; font-size: 19px; line-height: 32px; }
     #efremoz-newyear-snow { opacity: 0.65; }
 }
 
 @media (prefers-reduced-motion: reduce) {
     #efremoz-newyear-snow,
-    #efremoz-newyear-garland { display: none !important; }
+    #efremoz-newyear-garland,
+    #efremoz-newyear-ui { display: none !important; }
     #efremoz-newyear-garland .eny-bulb { animation: none !important; }
 }
