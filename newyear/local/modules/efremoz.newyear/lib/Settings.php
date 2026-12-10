@@ -24,7 +24,7 @@ final class Settings
     public const DEFAULT_SNOW_ENABLED = 'Y';
 
     /** Идентификаторы стилей снега (порядок = порядок в меню и списке настроек). Совпадают с assets/newyear.js. */
-    public const STYLES = ['simple', 'crystals', 'sparkle', 'icy', 'festive'];
+    public const STYLES = ['simple', 'crystals', 'sparkle', 'icy', 'festive', 'balls'];
 
     /** @return array{active:string,from:string,to:string,style:string,snowDefault:string} */
     public static function get(): array

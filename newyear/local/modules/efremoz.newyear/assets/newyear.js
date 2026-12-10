@@ -1,5 +1,5 @@
 /*
- * efremoz.newyear — «Новогоднее настроение»: снег пяти стилей (один canvas, без WebGL), гирлянда вдоль верхней панели,
+ * efremoz.newyear — «Новогоднее настроение»: снег шести стилей (один canvas, без WebGL), гирлянда вдоль верхней панели,
  * кнопка-снежинка (вкл/выкл) и меню выбора стиля. Без зависимостей. Только верхнее окно.
  *
  * Решение «показывать или нет» принимает сервер (активность модуля и период по часовому поясу портала):
@@ -29,10 +29,10 @@
     var LONG_PRESS_MS = 500;
     var TAU = Math.PI * 2;
 
-    var STYLE_IDS = ['simple', 'crystals', 'sparkle', 'icy', 'festive'];
+    var STYLE_IDS = ['simple', 'crystals', 'sparkle', 'icy', 'festive', 'balls'];
     var DEFAULT_NAMES = {
         simple: 'Простой', crystals: 'Кристаллы',
-        sparkle: 'Блёстки', icy: 'Ледяной', festive: 'Праздничный'
+        sparkle: 'Блёстки', icy: 'Ледяной', festive: 'Праздничный', balls: 'Ёлочные шары'
     };
     function t(key, def) { return MSG[key] || def; }
     function styleName(id) { return (MSG.styles && MSG.styles[id]) || DEFAULT_NAMES[id]; }
@@ -226,6 +226,41 @@
         ctx.save(); ctx.translate(0, -H * 0.52); star5Shape(ctx, H * 0.13, '#FFD66B', '#FFF3B0'); ctx.restore();
     }
 
+    /**
+     * Ёлочный шар: блестящая сфера с бликом и маленьким колпачком с петелькой сверху.
+     * pal = { hi, mid, lo } — светлый блик, основной цвет, тень.
+     */
+    var BALL_COLORS = [
+        { hi: '#FF8A80', mid: '#E53935', lo: '#8E1512' }, // красный
+        { hi: '#FFE9A0', mid: '#F2C230', lo: '#A87C08' }, // золотой
+        { hi: '#9CCBFF', mid: '#2F7FE0', lo: '#123F8C' }, // синий
+        { hi: '#9BE8B0', mid: '#2FAE57', lo: '#13632E' }, // зелёный
+        { hi: '#FFFFFF', mid: '#C9D2DC', lo: '#7C8794' }  // серебро
+    ];
+    function ballShape(ctx, R, pal) {
+        var cy = R * 0.12, r = R * 0.84; // сфера чуть ниже центра, сверху место под колпачок
+        // колпачок
+        var capW = R * 0.42, capTop = cy - r - R * 0.16, capH = R * 0.24;
+        var cg = ctx.createLinearGradient(-capW / 2, 0, capW / 2, 0);
+        cg.addColorStop(0, '#B8922E'); cg.addColorStop(0.5, '#FFE08A'); cg.addColorStop(1, '#A37F1F');
+        ctx.fillStyle = cg;
+        ctx.fillRect(-capW / 2, capTop, capW, capH);
+        // петелька
+        ctx.strokeStyle = '#E8C766'; ctx.lineWidth = Math.max(0.8, R * 0.07);
+        ctx.beginPath(); ctx.arc(0, capTop - R * 0.07, R * 0.1, 0, TAU); ctx.stroke();
+        // сфера
+        var g = ctx.createRadialGradient(-r * 0.38, cy - r * 0.4, r * 0.05, 0, cy, r * 1.05);
+        g.addColorStop(0, pal.hi); g.addColorStop(0.35, pal.mid); g.addColorStop(1, pal.lo);
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(0, cy, r, 0, TAU); ctx.fill();
+        // блик
+        ctx.save();
+        ctx.translate(-r * 0.36, cy - r * 0.4); ctx.rotate(-0.6);
+        ctx.fillStyle = 'rgba(255,255,255,.8)';
+        ctx.beginPath(); ctx.ellipse(0, 0, r * 0.14, r * 0.26, 0, 0, TAU); ctx.fill();
+        ctx.restore();
+    }
+
     /** Рисует одну частицу в позиции (p.x, p.y). alpha — итоговая прозрачность (с мерцанием). */
     function drawParticle(ctx, p, alpha) {
         ctx.save();
@@ -244,6 +279,7 @@
             case 'ast': asteriskShape(ctx, p.s, p.col); break;
             case 'star5': star5Shape(ctx, p.s, p.ca, p.cb); break;
             case 'tree': treeShape(ctx, p.s, p.simple); break;
+            case 'ball': ballShape(ctx, p.s, p.pal); break;
         }
         ctx.restore();
     }
@@ -330,6 +366,22 @@
                 d: 12, m: 3, make: function (m) {
                     var H = m ? rnd(22, 30) : rnd(28, 42);
                     return base({ k: 'tree', s: H, ext: H * 0.7, simple: m, sway: rad(rnd(6, 15)), al: rnd(0.88, 1), sp: rnd(20, 50), dr: rnd(-8, 8), amp: 6 });
+                }
+            }
+        ],
+        balls: [
+            { // ёлочные шары: медленно падают и слегка покачиваются (маятник ±6–12°)
+                d: 14, m: 4, min: 2, make: function (m) {
+                    var D = m ? rnd(10, 18) : rnd(14, 28);
+                    return base({
+                        k: 'ball', s: D / 2, ext: D * 0.6, pal: pick(BALL_COLORS), sway: rad(rnd(6, 12)),
+                        al: rnd(0.9, 1), sp: rnd(12, 24), dr: rnd(-3, 3), amp: 5
+                    });
+                }
+            },
+            { // мелкий простой снег
+                d: 40, m: 6, make: function () {
+                    return base({ k: 'dot', s: rnd(1, 2.2), ext: 4, al: rnd(0.45, 0.85), sp: rnd(18, 45), dr: rnd(-8, 8), amp: 8 });
                 }
             }
         ]
@@ -565,6 +617,11 @@
             case 'sparkle': P({ k: 'star4', s: 11, col: '#FFF1C2', bright: 1, al: 1 }); break;
             case 'icy': P({ k: 'bead', s: 10, ca: '#BFE6FF', cb: '#4AA3F0', al: 0.95 }); P({ k: 'ast', s: 5, col: '#DDE5EE', x: 24, y: 24 }); break;
             case 'festive': P({ k: 'tree', s: 24, y: 17, al: 1 }); break;
+            case 'balls':
+                P({ k: 'ball', s: 11, x: 13, y: 16, pal: BALL_COLORS[0] });
+                P({ k: 'ball', s: 6.5, x: 24, y: 22, pal: BALL_COLORS[1] });
+                P({ k: 'dot', s: 1.4, x: 24, y: 8, al: 0.8 });
+                break;
         }
     }
 

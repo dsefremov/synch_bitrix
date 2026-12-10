@@ -82,14 +82,14 @@ function makeEnv(opts) {
     return { fireLoaded: () => { (doc.listeners.DOMContentLoaded || []).forEach(f => f()); }, win, doc, store, log, frame: (ts) => { const f = raf; raf = null; if (f) { f(ts); } return !!f; }, els };
 }
 
-const styles = ['simple', 'crystals', 'sparkle', 'icy', 'festive'];
+const styles = ['simple', 'crystals', 'sparkle', 'icy', 'festive', 'balls'];
 const removed = ['fluffy', 'depth'];
 
 // 1) бюджет
 {
     const env = makeEnv({ w: 1440, h: 900 });
     const API = env.win.EfremozNewyear;
-    check('5 стилей', JSON.stringify(API.styles) === JSON.stringify(styles));
+    check('6 стилей', JSON.stringify(API.styles) === JSON.stringify(styles));
     const sum = a => a.reduce((x, y) => x + y, 0);
     const sizes = [[1440, 900], [1920, 1080], [2560, 1440], [3840, 2160], [1024, 768], [800, 600], [390, 844], [320, 568], [1260, 2000], [768, 1024], [200, 200]];
     for (const s of styles) {
@@ -103,7 +103,7 @@ const removed = ['fluffy', 'depth'];
     // эталонные числа на 1440×900 и 390×844 (README макетов)
     const exp = {
         simple: [[90], [6]], crystals: [[34], [6]],
-        sparkle: [[20, 50], [3, 7]], icy: [[60], [8]], festive: [[40, 14, 12], [6, 2, 3]]
+        sparkle: [[20, 50], [3, 7]], icy: [[60], [8]], festive: [[40, 14, 12], [6, 2, 3]], balls: [[14, 40], [4, 6]]
     };
     for (const s of styles) {
         check(`plan desktop ${s}`, JSON.stringify(API.plan(s, 1440, 900, false)) === JSON.stringify(exp[s][0]), JSON.stringify(API.plan(s, 1440, 900, false)));
@@ -266,7 +266,7 @@ for (const mobile of [false, true]) {
     {
         const env = makeEnv({ w: 1440, h: 900, storage: { [SK]: 'fluffy' }, cfg: { defaultStyle: 'festive' } });
         const ids = env.els.filter(e => e.attrs && e.attrs['data-style']).map(e => e.attrs['data-style']);
-        check('меню: 5 пунктов без fluffy/depth', JSON.stringify(ids) === JSON.stringify(styles), JSON.stringify(ids));
+        check('меню: 6 пунктов без fluffy/depth, balls после festive', JSON.stringify(ids) === JSON.stringify(styles), JSON.stringify(ids));
     }
 }
 

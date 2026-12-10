@@ -36,6 +36,12 @@ namespace Bitrix\Main\Localization {
         public static function loadMessages(string $file): void
         {
             include_once $file;
+            // как в Битрикс: рядом подхватывается языковой файл lang/<язык>/... (в глобальную область, чтобы $MESS был виден)
+            $lang = str_replace('/efremoz.newyear/lib/', '/efremoz.newyear/lang/ru/lib/', $file);
+            if ($lang !== $file && is_file($lang)) {
+                global $MESS;
+                include_once $lang;
+            }
         }
 
         public static function getMessage(string $code): ?string
@@ -67,8 +73,9 @@ namespace {
     };
 
     // список стилей
-    $check('5 стилей', Settings::STYLES, ['simple', 'crystals', 'sparkle', 'icy', 'festive']);
-    $check('подписи стилей: только 5', array_keys(Settings::styleLabels()), Settings::STYLES);
+    $check('6 стилей', Settings::STYLES, ['simple', 'crystals', 'sparkle', 'icy', 'festive', 'balls']);
+    $check('подписи стилей: только 6', array_keys(Settings::styleLabels()), Settings::STYLES);
+    $check('подпись balls', Settings::styleLabels()['balls'] ?? null, 'Ёлочные шары');
 
     // значения по умолчанию
     $reset();
