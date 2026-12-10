@@ -126,6 +126,11 @@ $tabControl->Begin();
                    pattern="<?= htmlspecialcharsbx($formatPattern) ?>"
                    placeholder="<?= htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_FORMAT')) ?>"
                    value="<?= htmlspecialcharsbx($values['to']) ?>">
+        </td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>
             <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE') ?></div>
             <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE2') ?></div>
             <div style="<?= $noteStyle ?>"><?= $tzInfo ?></div>
@@ -141,6 +146,11 @@ $tabControl->Begin();
                     </option>
                 <?php endforeach; ?>
             </select>
+        </td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>
             <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_STYLE_NOTE') ?></div>
         </td>
     </tr>
