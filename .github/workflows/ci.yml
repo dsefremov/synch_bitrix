@@ -1,0 +1,52 @@
+# Единственный workflow проекта. Запускается ТОЛЬКО на pull_request (в develop и main):
+# без push / workflow_dispatch / schedule, чтобы не тратить минуты Actions. Один job на событие PR.
+# Ядра Битрикс в репозитории нет: CI гоняет php -l, php-cs-fixer, PHPStan и unit-тесты PHPUnit.
+# Интеграционные проверки — на двух локальных стендах (stands/README.md). Секретов в workflow нет.
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  php:
+    name: Lint + PHPStan + PHPUnit (PHP 8.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+
+      - name: Core is not in the repository
+        run: test ! -e bitrix && test ! -e upload
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Composer validate
+        run: composer validate --strict
+
+      - name: PHP lint
+        run: composer lint
+
+      - name: php-cs-fixer
+        run: composer cs:check
+
+      - name: PHPStan
+        run: composer stan
+
+      - name: PHPUnit
+        run: composer test

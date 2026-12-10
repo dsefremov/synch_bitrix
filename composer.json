@@ -1,0 +1,42 @@
+{
+    "name": "dsefremov/synch-bitrix",
+    "description": "Модуль dsefremov.tasksync: двусторонняя синхронизация задач между двумя коробками Битрикс24",
+    "type": "project",
+    "license": "proprietary",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^12"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Dsefremov\\Tasksync\\": "local/modules/dsefremov.tasksync/lib/",
+            "Dsefremov\\Tasksync\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "8.4.0"
+        }
+    },
+    "scripts": {
+        "lint": "find local/modules tests stands bin prototypes -name '*.php' -print0 | sort -z | xargs -0 -n1 php -l",
+        "cs:check": "php-cs-fixer fix --dry-run --diff",
+        "cs:fix": "php-cs-fixer fix",
+        "stan": "phpstan analyse --no-progress --memory-limit=1G",
+        "test": "phpunit",
+        "check": [
+            "@composer validate --strict",
+            "@lint",
+            "@cs:check",
+            "@stan",
+            "@test"
+        ]
+    }
+}
