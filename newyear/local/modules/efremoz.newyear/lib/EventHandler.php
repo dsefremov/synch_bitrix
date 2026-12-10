@@ -7,33 +7,31 @@ namespace Efremoz\Newyear;
 use Bitrix\Main\Application;
 use Bitrix\Main\Context;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Page\Asset;
+
+Loc::loadMessages(__FILE__);
 
 /**
  * Подключает JS и CSS «Новогоднего настроения» на страницах публичной части портала.
- * Не подключается: в админке (/bitrix/admin, ADMIN_SECTION), в AJAX-запросах, в REST (/rest/, /bitrix/services/),
+ * Не подключается: если модуль выключен в настройках или сейчас вне периода показа (по часовому поясу портала);
+ * в админке (/bitrix/admin, ADMIN_SECTION), в AJAX-запросах, в REST (/rest/, /bitrix/services/),
  * в служебных скриптах (/bitrix/tools/, /bitrix/components/), для неавторизованных.
  */
 final class EventHandler
 {
     public const MODULE_ID = 'efremoz.newyear';
 
-    /** Окно показа эффектов (дата браузера пользователя): с 1 декабря по 15 января включительно. */
-    public const SEASON_START_MONTH = 12;
-    public const SEASON_START_DAY = 1;
-    public const SEASON_END_MONTH = 1;
-    public const SEASON_END_DAY = 15;
-
-    /** Число снежинок на площади 1440×900: десктоп и мобильный (ширина < 768 или pointer: coarse). */
-    public const SNOW_COUNT_DESKTOP = 90;
-    public const SNOW_COUNT_MOBILE = 25;
+    /** Бюджет частиц на одном canvas: потолок на десктопе и на мобильном (ширина ≤ 767 px или pointer: coarse). */
+    public const PARTICLES_DESKTOP = 100;
+    public const PARTICLES_MOBILE = 20;
 
     public const MOBILE_MAX_WIDTH = 767;
 
     public static function onProlog(): void
     {
         try {
-            if (!self::shouldInclude()) {
+            if (!self::shouldInclude() || !Settings::isShowing()) {
                 return;
             }
             $root = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
@@ -44,23 +42,26 @@ final class EventHandler
                 return;
             }
 
+            // В браузер уходит только то, что нужно JS: стиль по умолчанию, момент окончания периода и тексты.
+            // Решение «показывать или нет» принято здесь, на сервере, по часам портала.
+            $settings = Settings::get();
+            $now = Settings::now();
+            $end = Period::nextEnd($settings['to'], $now);
             $config = [
-                'season' => [
-                    'startMonth' => self::SEASON_START_MONTH,
-                    'startDay' => self::SEASON_START_DAY,
-                    'endMonth' => self::SEASON_END_MONTH,
-                    'endDay' => self::SEASON_END_DAY,
-                ],
-                'snowDesktop' => self::SNOW_COUNT_DESKTOP,
-                'snowMobile' => self::SNOW_COUNT_MOBILE,
+                'defaultStyle' => $settings['style'],
+                'expiresAt' => $end !== null ? $end->getTimestamp() * 1000 : 0,
+                'particlesDesktop' => self::PARTICLES_DESKTOP,
+                'particlesMobile' => self::PARTICLES_MOBILE,
                 'mobileMaxWidth' => self::MOBILE_MAX_WIDTH,
                 'storageKey' => 'efremoz.newyear.enabled',
+                'styleKey' => 'efremoz.newyear.style',
+                'messages' => self::messages(),
             ];
 
             $asset = Asset::getInstance();
             $asset->addCss($css . '?v=' . self::mtime($root . $css));
             $asset->addString(
-                '<script data-skip-moving="true">window.EFREMOZ_NEWYEAR=' . json_encode($config, JSON_UNESCAPED_SLASHES) . ';</script>',
+                '<script data-skip-moving="true">window.EFREMOZ_NEWYEAR=' . json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';</script>',
                 true,
                 \Bitrix\Main\Page\AssetLocation::AFTER_JS
             );
@@ -68,6 +69,19 @@ final class EventHandler
         } catch (\Throwable $e) {
             // Эффекты — украшение: любая ошибка не должна ломать страницу портала.
         }
+    }
+
+    /** @return array<string,mixed> тексты интерфейса для JS (lang/ru/lib/EventHandler.php и Settings.php) */
+    private static function messages(): array
+    {
+        $keys = ['TITLE', 'HINT', 'DEFAULT', 'TIP', 'TOGGLE_ON', 'TOGGLE_OFF', 'MENU'];
+        $m = [];
+        foreach ($keys as $k) {
+            $m[strtolower($k)] = (string) Loc::getMessage('EFREMOZ_NEWYEAR_JS_' . $k);
+        }
+        $m['styles'] = Settings::styleLabels();
+
+        return $m;
     }
 
     private static function mtime(string $file): string

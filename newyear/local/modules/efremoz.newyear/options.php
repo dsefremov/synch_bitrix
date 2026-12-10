@@ -1,0 +1,152 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Страница настроек модуля «Новогоднее настроение»:
+ * Настройки → Настройки продукта → Настройки модулей → «Новогоднее настроение».
+ */
+
+use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Loc;
+use Efremoz\Newyear\Settings;
+
+if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true) {
+    die();
+}
+
+$moduleId = 'efremoz.newyear';
+
+global $APPLICATION, $USER;
+
+Loc::loadMessages(__FILE__);
+
+if (!is_object($USER) || !$USER->IsAdmin()) {
+    CAdminMessage::ShowMessage(Loc::getMessage('EFREMOZ_NEWYEAR_OPT_ACCESS_DENIED'));
+
+    return;
+}
+
+if (!Loader::includeModule($moduleId)) {
+    return;
+}
+
+$request = \Bitrix\Main\Context::getCurrent()->getRequest();
+$self = $APPLICATION->GetCurPage() . '?mid=' . urlencode($moduleId) . '&lang=' . urlencode((string) LANGUAGE_ID);
+
+$tabs = [
+    [
+        'DIV' => 'edit1',
+        'TAB' => Loc::getMessage('EFREMOZ_NEWYEAR_OPT_TAB'),
+        'ICON' => '',
+        'TITLE' => Loc::getMessage('EFREMOZ_NEWYEAR_OPT_TAB_TITLE'),
+    ],
+];
+$tabControl = new CAdminTabControl('efremozNewyearTabControl', $tabs);
+
+$errors = [];
+$notice = '';
+$values = Settings::get();
+
+if ($request->isPost() && check_bitrix_sessid()) {
+    if ($request->getPost('RestoreDefaults') !== null && $request->getPost('RestoreDefaults') !== '') {
+        Settings::reset();
+        LocalRedirect($self . '&reset=Y&' . $tabControl->ActiveTabParam());
+    } elseif ($request->getPost('Update') !== null && $request->getPost('Update') !== '') {
+        [$values, $errors] = Settings::validate([
+            'active' => $request->getPost('active'),
+            'from' => $request->getPost('period_from'),
+            'to' => $request->getPost('period_to'),
+            'style' => $request->getPost('default_style'),
+        ]);
+        if ($errors === []) {
+            Settings::save($values);
+            LocalRedirect($self . '&saved=Y&' . $tabControl->ActiveTabParam());
+        }
+    }
+}
+
+if ($request->get('saved') === 'Y') {
+    $notice = (string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SAVED');
+} elseif ($request->get('reset') === 'Y') {
+    $notice = (string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_RESET_DONE');
+}
+
+if ($errors !== []) {
+    CAdminMessage::ShowMessage([
+        'TYPE' => 'ERROR',
+        'MESSAGE' => Loc::getMessage('EFREMOZ_NEWYEAR_OPT_ERRORS'),
+        'DETAILS' => implode('<br>', array_map('htmlspecialcharsbx', $errors)),
+        'HTML' => true,
+    ]);
+} elseif ($notice !== '') {
+    CAdminMessage::ShowMessage(['TYPE' => 'OK', 'MESSAGE' => $notice]);
+}
+
+$now = Settings::now();
+$showing = Settings::isShowing($now);
+$tzInfo = str_replace(
+    ['#TZ#', '#NOW#', '#STATE#'],
+    [
+        htmlspecialcharsbx(Settings::portalTimeZone()->getName()),
+        htmlspecialcharsbx($now->format('d.m H:i')),
+        Loc::getMessage($showing ? 'EFREMOZ_NEWYEAR_OPT_STATE_ON' : 'EFREMOZ_NEWYEAR_OPT_STATE_OFF'),
+    ],
+    (string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_TZ')
+);
+
+$labels = Settings::styleLabels();
+$noteStyle = 'color:#7d8c96;font-size:12px;line-height:1.4;margin-top:4px;';
+$formatPattern = '\s*\d{1,2}\.\d{1,2}\s+\d{1,2}:\d{2}\s*';
+
+$tabControl->Begin();
+?>
+<form method="post" action="<?= htmlspecialcharsbx($self) ?>" name="efremoz_newyear_form">
+    <?= bitrix_sessid_post() ?>
+    <?php $tabControl->BeginNextTab(); ?>
+    <tr>
+        <td width="40%"><label for="efremoz_active"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_ACTIVE') ?></label></td>
+        <td width="60%">
+            <input type="checkbox" id="efremoz_active" name="active" value="Y"<?= $values['active'] === 'Y' ? ' checked' : '' ?>>
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_from"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_FROM') ?></label></td>
+        <td>
+            <input type="text" id="efremoz_from" name="period_from" size="14" maxlength="11" required
+                   pattern="<?= htmlspecialcharsbx($formatPattern) ?>"
+                   placeholder="<?= htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_FORMAT')) ?>"
+                   value="<?= htmlspecialcharsbx($values['from']) ?>">
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_to"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_TO') ?></label></td>
+        <td>
+            <input type="text" id="efremoz_to" name="period_to" size="14" maxlength="11" required
+                   pattern="<?= htmlspecialcharsbx($formatPattern) ?>"
+                   placeholder="<?= htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_FORMAT')) ?>"
+                   value="<?= htmlspecialcharsbx($values['to']) ?>">
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE') ?></div>
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE2') ?></div>
+            <div style="<?= $noteStyle ?>"><?= $tzInfo ?></div>
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_style"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_STYLE') ?></label></td>
+        <td>
+            <select id="efremoz_style" name="default_style">
+                <?php foreach ($labels as $id => $label) : ?>
+                    <option value="<?= htmlspecialcharsbx($id) ?>"<?= $values['style'] === $id ? ' selected' : '' ?>>
+                        <?= htmlspecialcharsbx($label) ?><?= $id === Settings::DEFAULT_STYLE ? htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_STYLE_DEFAULT_MARK')) : '' ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_STYLE_NOTE') ?></div>
+        </td>
+    </tr>
+    <?php $tabControl->Buttons(); ?>
+    <input type="submit" name="Update" value="<?= htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SAVE')) ?>" class="adm-btn-save">
+    <input type="submit" name="RestoreDefaults" value="<?= htmlspecialcharsbx((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_RESET')) ?>"
+           onclick="return confirm('<?= CUtil::JSEscape((string) Loc::getMessage('EFREMOZ_NEWYEAR_OPT_RESET_CONFIRM')) ?>');">
+    <?php $tabControl->End(); ?>
+</form>

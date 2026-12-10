@@ -1,0 +1,23 @@
+<?php
+$MESS['EFREMOZ_NEWYEAR_OPT_TITLE'] = 'Настройки модуля «Новогоднее настроение»';
+$MESS['EFREMOZ_NEWYEAR_OPT_TAB'] = 'Настройки';
+$MESS['EFREMOZ_NEWYEAR_OPT_TAB_TITLE'] = 'Параметры показа снега и гирлянды';
+$MESS['EFREMOZ_NEWYEAR_OPT_ACTIVE'] = 'Модуль активен:';
+$MESS['EFREMOZ_NEWYEAR_OPT_FROM'] = 'Показывать с:';
+$MESS['EFREMOZ_NEWYEAR_OPT_TO'] = 'Скрыть после:';
+$MESS['EFREMOZ_NEWYEAR_OPT_FORMAT'] = 'ДД.ММ ЧЧ:ММ';
+$MESS['EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE'] = 'Вне этого периода снег и гирлянда не показываются.';
+$MESS['EFREMOZ_NEWYEAR_OPT_PERIOD_NOTE2'] = 'Даты без года, период повторяется каждый год и может переходить через Новый год (например, с 01.12 по 15.01). Время считается по часовому поясу портала.';
+$MESS['EFREMOZ_NEWYEAR_OPT_TZ'] = 'Часовой пояс портала: #TZ#. Сейчас #NOW#: #STATE#.';
+$MESS['EFREMOZ_NEWYEAR_OPT_STATE_ON'] = 'эффекты показываются';
+$MESS['EFREMOZ_NEWYEAR_OPT_STATE_OFF'] = 'эффекты не показываются';
+$MESS['EFREMOZ_NEWYEAR_OPT_STYLE'] = 'Стиль снега по умолчанию:';
+$MESS['EFREMOZ_NEWYEAR_OPT_STYLE_DEFAULT_MARK'] = ' (по умолчанию)';
+$MESS['EFREMOZ_NEWYEAR_OPT_STYLE_NOTE'] = 'Сотрудник может выбрать свой стиль кнопкой ❄ в правом нижнем углу портала. Его выбор важнее стиля по умолчанию.';
+$MESS['EFREMOZ_NEWYEAR_OPT_SAVE'] = 'Сохранить';
+$MESS['EFREMOZ_NEWYEAR_OPT_RESET'] = 'Сбросить';
+$MESS['EFREMOZ_NEWYEAR_OPT_RESET_CONFIRM'] = 'Вернуть настройки по умолчанию?';
+$MESS['EFREMOZ_NEWYEAR_OPT_SAVED'] = 'Настройки сохранены.';
+$MESS['EFREMOZ_NEWYEAR_OPT_RESET_DONE'] = 'Настройки сброшены к значениям по умолчанию.';
+$MESS['EFREMOZ_NEWYEAR_OPT_ERRORS'] = 'Настройки не сохранены';
+$MESS['EFREMOZ_NEWYEAR_OPT_ACCESS_DENIED'] = 'Доступ запрещён.';

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ModuleManager;
@@ -12,7 +13,8 @@ Loc::loadMessages(__FILE__);
  * Модуль «Новогоднее настроение» (efremoz.newyear).
  * Установка/удаление: Настройки → Настройки продукта → Модули → «Новогоднее настроение».
  * При установке регистрируется обработчик main:OnProlog, который через \Bitrix\Main\Page\Asset
- * подключает assets/newyear.css и assets/newyear.js из каталога модуля. Ядро и шаблоны не меняются.
+ * подключает assets/newyear.css и assets/newyear.js (копии лежат в /local/js/efremoz.newyear). Ядро и шаблоны не меняются.
+ * Настройки (период, стиль по умолчанию, активность): options.php; при удалении модуля удаляются.
  */
 class efremoz_newyear extends CModule
 {
@@ -51,6 +53,7 @@ class efremoz_newyear extends CModule
     {
         $this->UnInstallEvents();
         $this->UnInstallFiles();
+        $this->UnInstallOptions();
         ModuleManager::unRegisterModule($this->MODULE_ID);
 
         return true;
@@ -72,6 +75,14 @@ class efremoz_newyear extends CModule
     public function UnInstallFiles(): bool
     {
         DeleteDirFilesEx(self::PUBLIC_ASSETS_DIR);
+
+        return true;
+    }
+
+    /** Настройки модуля (b_option) удаляются вместе с модулем. */
+    public function UnInstallOptions(): bool
+    {
+        Option::delete($this->MODULE_ID);
 
         return true;
     }
