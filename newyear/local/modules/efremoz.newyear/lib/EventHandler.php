@@ -49,6 +49,7 @@ final class EventHandler
             $end = Period::nextEnd($settings['to'], $now);
             $config = [
                 'defaultStyle' => $settings['style'],
+                'defaultEnabled' => $settings['snowDefault'] === 'Y',
                 'expiresAt' => $end !== null ? $end->getTimestamp() * 1000 : 0,
                 'particlesDesktop' => self::PARTICLES_DESKTOP,
                 'particlesMobile' => self::PARTICLES_MOBILE,

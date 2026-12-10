@@ -21,3 +21,7 @@ $MESS['EFREMOZ_NEWYEAR_OPT_SAVED'] = 'Настройки сохранены.';
 $MESS['EFREMOZ_NEWYEAR_OPT_RESET_DONE'] = 'Настройки сброшены к значениям по умолчанию.';
 $MESS['EFREMOZ_NEWYEAR_OPT_ERRORS'] = 'Настройки не сохранены';
 $MESS['EFREMOZ_NEWYEAR_OPT_ACCESS_DENIED'] = 'Доступ запрещён.';
+$MESS['EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT'] = 'Снег у сотрудников по умолчанию:';
+$MESS['EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_ON'] = 'Включён';
+$MESS['EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_OFF'] = 'Выключен';
+$MESS['EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_NOTE'] = 'При «Выключен» у сотрудников, которые сами не включали и не выключали снег, снег и гирлянда не показываются; сотрудник включает их у себя одним кликом по ❄. Личный выбор сотрудника важнее этой настройки.';

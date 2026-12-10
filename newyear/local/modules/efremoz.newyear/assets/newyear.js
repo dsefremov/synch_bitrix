@@ -1,12 +1,15 @@
 /*
- * efremoz.newyear — «Новогоднее настроение»: снег семи стилей (один canvas, без WebGL), гирлянда вдоль верхней панели,
+ * efremoz.newyear — «Новогоднее настроение»: снег пяти стилей (один canvas, без WebGL), гирлянда вдоль верхней панели,
  * кнопка-снежинка (вкл/выкл) и меню выбора стиля. Без зависимостей. Только верхнее окно.
  *
  * Решение «показывать или нет» принимает сервер (активность модуля и период по часовому поясу портала):
  * этот файл вообще не подключается вне периода. В JS приходит window.EFREMOZ_NEWYEAR:
  *   defaultStyle — стиль по умолчанию из настроек модуля; expiresAt — момент конца периода (мс, UTC),
  *   чтобы открытая вкладка убрала эффекты вовремя; тексты интерфейса и лимиты частиц.
+ *   defaultEnabled — «Снег у сотрудников по умолчанию» (true/false): состояние вкл/выкл для тех, у кого нет своего выбора.
  * Приоритет стиля: выбор сотрудника (localStorage) > defaultStyle > «Простой».
+ * Удалённые в 1.1.1 стили «Пушистый» и «С глубиной» в localStorage или defaultStyle считаются невалидными → следующий по приоритету.
+ * Приоритет вкл/выкл: выбор сотрудника (localStorage) > defaultEnabled > включено.
  */
 (function () {
     'use strict';
@@ -22,13 +25,13 @@
 
     // Настройки с сервера (window.EFREMOZ_NEWYEAR). Читаются при загрузке скрипта и повторно перед стартом (init):
     // если конфиг окажется ниже скрипта на странице, к моменту init он уже будет на месте.
-    var cfg, STORAGE_KEY, STYLE_KEY, MOBILE_MAX_WIDTH, CAP_DESKTOP, CAP_MOBILE, EXPIRES_AT, MSG, DEFAULT_STYLE;
+    var cfg, STORAGE_KEY, STYLE_KEY, MOBILE_MAX_WIDTH, CAP_DESKTOP, CAP_MOBILE, EXPIRES_AT, MSG, DEFAULT_STYLE, DEFAULT_ENABLED;
     var LONG_PRESS_MS = 500;
     var TAU = Math.PI * 2;
 
-    var STYLE_IDS = ['simple', 'crystals', 'fluffy', 'depth', 'sparkle', 'icy', 'festive'];
+    var STYLE_IDS = ['simple', 'crystals', 'sparkle', 'icy', 'festive'];
     var DEFAULT_NAMES = {
-        simple: 'Простой', crystals: 'Кристаллы', fluffy: 'Пушистый', depth: 'С глубиной',
+        simple: 'Простой', crystals: 'Кристаллы',
         sparkle: 'Блёстки', icy: 'Ледяной', festive: 'Праздничный'
     };
     function t(key, def) { return MSG[key] || def; }
@@ -46,6 +49,13 @@
         EXPIRES_AT = Number(cfg.expiresAt) || 0;
         MSG = cfg.messages || {};
         DEFAULT_STYLE = validStyle(cfg.defaultStyle) ? cfg.defaultStyle : 'simple';
+        DEFAULT_ENABLED = parseEnabled(cfg.defaultEnabled, true);
+    }
+    /** true/false, 'Y'/'N', 1/0, '1'/'0'; всё прочее (нет значения, мусор) → def. */
+    function parseEnabled(v, def) {
+        if (v === true || v === 'Y' || v === 1 || v === '1') { return true; }
+        if (v === false || v === 'N' || v === 0 || v === '0') { return false; }
+        return def;
     }
     configure();
 
@@ -63,12 +73,10 @@
 
     // ---------- хранилище ----------
     function readEnabled() {
-        try {
-            var v = window.localStorage.getItem(STORAGE_KEY);
-            return v === null ? true : v === '1';
-        } catch (e) {
-            return true;
-        }
+        var v = null;
+        try { v = window.localStorage.getItem(STORAGE_KEY); } catch (e) { /* нет доступа к localStorage */ }
+        // свой выбор сотрудника ('1'/'0') важнее настройки; нет выбора или мусор → «Снег у сотрудников по умолчанию»
+        return parseEnabled(v, DEFAULT_ENABLED);
     }
     function writeEnabled(on) {
         try { window.localStorage.setItem(STORAGE_KEY, on ? '1' : '0'); } catch (e) { /* приватный режим */ }
@@ -119,21 +127,6 @@
                 a = k * TAU / 6;
                 ctx.beginPath(); ctx.arc(Math.cos(a) * R, Math.sin(a) * R, Math.max(0.8, lw * 0.55), 0, TAU); ctx.fill();
             }
-        }
-    }
-
-    function fluffShape(ctx, r, simple) {
-        var lobes = simple ? [[0, 0, 1]] : [[0, 0, 1], [r * 0.28, -r * 0.18, 0.72], [-r * 0.3, r * 0.2, 0.64]];
-        for (var i = 0; i < lobes.length; i++) {
-            var dx = lobes[i][0], dy = lobes[i][1], rr = r * lobes[i][2];
-            var al = lobes[i][2] === 1 ? 1 : 0.7;
-            var g = ctx.createRadialGradient(dx, dy, 0, dx, dy, rr);
-            g.addColorStop(0, 'rgba(255,255,255,' + al + ')');
-            g.addColorStop(0.45, 'rgba(255,255,255,' + (al * 0.78) + ')');
-            g.addColorStop(0.78, 'rgba(228,240,255,' + (al * 0.3) + ')');
-            g.addColorStop(1, 'rgba(228,240,255,0)');
-            ctx.fillStyle = g;
-            ctx.beginPath(); ctx.arc(dx, dy, rr, 0, TAU); ctx.fill();
         }
     }
 
@@ -234,19 +227,17 @@
     }
 
     /** Рисует одну частицу в позиции (p.x, p.y). alpha — итоговая прозрачность (с мерцанием). */
-    function drawParticle(ctx, p, alpha, filterOk) {
+    function drawParticle(ctx, p, alpha) {
         ctx.save();
         ctx.translate(p.x, p.y);
         if (p.rot) { ctx.rotate(p.rot); }
         ctx.globalAlpha = alpha;
-        if (p.blur && filterOk) { ctx.filter = 'blur(' + p.blur + 'px)'; }
         switch (p.k) {
             case 'dot':
                 ctx.fillStyle = p.col || '#ffffff';
                 ctx.beginPath(); ctx.arc(0, 0, p.s, 0, TAU); ctx.fill();
                 break;
             case 'crystal': crystalShape(ctx, p.s, p.lw, p.col || '#ffffff', p.simple); break;
-            case 'fluff': ctx.shadowBlur = 0; fluffShape(ctx, p.s, p.simple); break;
             case 'star4': star4Shape(ctx, p.s, p.col, p.bright, p.simple, alpha); break;
             case 'hex': hexShape(ctx, p.s, p.ca, p.cb); break;
             case 'bead': beadShape(ctx, p.s, p.ca, p.cb); break;
@@ -271,8 +262,8 @@
         simple: [
             {
                 d: 90, m: 6, min: 4, make: function () {
-                    var depth = 0.4 + Math.random() * 0.6;
-                    return base({ k: 'dot', s: 1.2 + depth * 2.8, ext: 6, al: 0.45 + depth * 0.5, sp: 18 + depth * 42, dr: rnd(-9, 9), amp: 10 });
+                    var dk = 0.4 + Math.random() * 0.6;
+                    return base({ k: 'dot', s: 1.2 + dk * 2.8, ext: 6, al: 0.45 + dk * 0.5, sp: 18 + dk * 42, dr: rnd(-9, 9), amp: 10 });
                 }
             }
         ],
@@ -283,33 +274,6 @@
                     return base({
                         k: 'crystal', s: R, ext: R * 1.2, lw: R > 12 ? 1.9 : 1.5, col: pick(['#ffffff', '#ffffff', '#E6F2FF']), simple: m,
                         al: rnd(0.75, 1), sp: rnd(22, 55), dr: rnd(-8, 8), amp: 8, rot: rnd(0, TAU), vr: sign() * rad(rnd(12, 45))
-                    });
-                }
-            }
-        ],
-        fluffy: [
-            {
-                d: 26, m: 4, make: function (m) {
-                    var r = m ? rnd(10, 18) : rnd(14, 32);
-                    return base({ k: 'fluff', s: r, ext: r * 1.2, simple: m, al: rnd(0.75, 1), sp: rnd(14, 38), dr: rnd(-8, 8), amp: 4 });
-                }
-            }
-        ],
-        depth: [
-            { // дальний слой: мелкая крупка
-                d: 91, m: 14, make: function (m) {
-                    return base({
-                        k: 'dot', s: m ? rnd(1, 1.8) : rnd(0.9, 2), ext: 4, col: pick(['#ffffff', '#ffffff', '#CFE3FF']),
-                        al: m ? rnd(0.4, 0.65) : rnd(0.5, 0.85), sp: rnd(12, 26), dr: rnd(-4, 4), amp: 6
-                    });
-                }
-            },
-            { // ближний слой: крупные кристаллы с лёгким размытием (на мобильном без размытия, простые)
-                d: 9, m: 2, make: function (m) {
-                    var R = m ? rnd(11, 15) : rnd(20, 34);
-                    return base({
-                        k: 'crystal', s: R, ext: R * 1.2, lw: m ? 1.5 : 2.4, blur: m ? 0 : 1.1, simple: m, col: '#ffffff',
-                        al: m ? 0.85 : rnd(0.85, 1), sp: rnd(55, 90), dr: rnd(-8, 8), amp: 8, rot: rnd(0, TAU), vr: sign() * rad(rnd(8, 25))
                     });
                 }
             }
@@ -402,7 +366,7 @@
 
     // ---------- снег ----------
     var snow = {
-        canvas: null, ctx: null, groups: [], raf: 0, last: 0, running: false, w: 0, h: 0, dpr: 1, mob: false, style: 'simple', filterOk: false
+        canvas: null, ctx: null, groups: [], raf: 0, last: 0, running: false, w: 0, h: 0, dpr: 1, mob: false, style: 'simple'
     };
 
     function spawn(gi, x, y) {
@@ -495,7 +459,7 @@
                     a = p.al * (0.15 + 0.85 * (0.5 + 0.5 * Math.sin(TAU * p.tt / p.tw + p.ph)));
                 }
                 ctx.shadowBlur = snow.mob ? 0 : 3;
-                drawParticle(ctx, p, a, snow.filterOk);
+                drawParticle(ctx, p, a);
             }
         }
         ctx.globalAlpha = 1;
@@ -509,7 +473,6 @@
             snow.canvas.setAttribute('aria-hidden', 'true');
             document.body.appendChild(snow.canvas);
             snow.ctx = snow.canvas.getContext('2d');
-            snow.filterOk = !!snow.ctx && ('filter' in snow.ctx); // Safari без ctx.filter: кристаллы без размытия
             snow.style = readStyle();
             snow.mob = isMobile();
             snow.groups = [];
@@ -593,17 +556,12 @@
         g.addColorStop(0, '#2a67c9'); g.addColorStop(1, '#10357a');
         c.fillStyle = g;
         c.fillRect(0, 0, 32, 32);
-        var P = function (o) { o.x = o.x || 16; o.y = o.y || 16; drawParticle(c, o, o.al === undefined ? 1 : o.al, true); };
+        var P = function (o) { o.x = o.x || 16; o.y = o.y || 16; drawParticle(c, o, o.al === undefined ? 1 : o.al); };
         switch (id) {
             case 'simple':
                 P({ k: 'dot', s: 4.2, x: 13, y: 15 }); P({ k: 'dot', s: 2.4, x: 23, y: 9, al: 0.8 }); P({ k: 'dot', s: 2, x: 21, y: 23, al: 0.7 });
                 break;
             case 'crystals': P({ k: 'crystal', s: 12, lw: 1.5, col: '#ffffff' }); break;
-            case 'fluffy': P({ k: 'fluff', s: 14, al: 0.95 }); break;
-            case 'depth':
-                P({ k: 'dot', s: 1.2, x: 6, y: 8, al: 0.7 }); P({ k: 'dot', s: 1.4, x: 27, y: 6, al: 0.7 }); P({ k: 'dot', s: 1.2, x: 8, y: 26, al: 0.6 });
-                P({ k: 'crystal', s: 11, lw: 1.8, col: '#ffffff', simple: true });
-                break;
             case 'sparkle': P({ k: 'star4', s: 11, col: '#FFF1C2', bright: 1, al: 1 }); break;
             case 'icy': P({ k: 'bead', s: 10, ca: '#BFE6FF', cb: '#4AA3F0', al: 0.95 }); P({ k: 'ast', s: 5, col: '#DDE5EE', x: 24, y: 24 }); break;
             case 'festive': P({ k: 'tree', s: 24, y: 17, al: 1 }); break;
@@ -928,6 +886,7 @@
         state: function () {
             return {
                 enabled: readEnabled(),
+                defaultEnabled: DEFAULT_ENABLED,
                 style: readStyle(),
                 defaultStyle: DEFAULT_STYLE,
                 reducedMotion: !!reducedMotion.matches,

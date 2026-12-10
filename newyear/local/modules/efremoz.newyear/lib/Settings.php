@@ -20,31 +20,42 @@ final class Settings
     public const DEFAULT_FROM = '01.12 00:00';
     public const DEFAULT_TO = '15.01 23:59';
     public const DEFAULT_STYLE = 'simple';
+    /** «Снег у сотрудников по умолчанию»: Y — включён, N — выключен. */
+    public const DEFAULT_SNOW_ENABLED = 'Y';
 
     /** Идентификаторы стилей снега (порядок = порядок в меню и списке настроек). Совпадают с assets/newyear.js. */
-    public const STYLES = ['simple', 'crystals', 'fluffy', 'depth', 'sparkle', 'icy', 'festive'];
+    public const STYLES = ['simple', 'crystals', 'sparkle', 'icy', 'festive'];
 
-    /** @return array{active:string,from:string,to:string,style:string} */
+    /** @return array{active:string,from:string,to:string,style:string,snowDefault:string} */
     public static function get(): array
     {
         $from = Period::normalize(Option::get(self::MODULE_ID, 'period_from', self::DEFAULT_FROM));
         $to = Period::normalize(Option::get(self::MODULE_ID, 'period_to', self::DEFAULT_TO));
         $style = Option::get(self::MODULE_ID, 'default_style', self::DEFAULT_STYLE);
+        $snowDefault = Option::get(self::MODULE_ID, 'default_enabled', self::DEFAULT_SNOW_ENABLED);
 
         return [
             'active' => Option::get(self::MODULE_ID, 'active', self::DEFAULT_ACTIVE) === 'N' ? 'N' : 'Y',
             // испорченное значение в b_option не должно ломать портал: берём значение по умолчанию
             'from' => $from ?? self::DEFAULT_FROM,
             'to' => $to ?? self::DEFAULT_TO,
-            'style' => in_array($style, self::STYLES, true) ? $style : self::DEFAULT_STYLE,
+            // удалённые стили (fluffy, depth) и любой мусор в b_option → «Простой»
+            'style' => self::sanitizeStyle($style),
+            'snowDefault' => $snowDefault === 'N' ? 'N' : 'Y',
         ];
+    }
+
+    /** Стиль из списка STYLES, иначе DEFAULT_STYLE. Без исключений для любого значения из b_option. */
+    public static function sanitizeStyle(mixed $style): string
+    {
+        return is_string($style) && in_array($style, self::STYLES, true) ? $style : self::DEFAULT_STYLE;
     }
 
     /**
      * Проверка введённых значений. Возвращает [нормализованные значения, список ошибок].
      *
      * @param array<string,mixed> $input
-     * @return array{0:array{active:string,from:string,to:string,style:string},1:list<string>}
+     * @return array{0:array{active:string,from:string,to:string,style:string,snowDefault:string},1:list<string>}
      */
     public static function validate(array $input): array
     {
@@ -68,24 +79,32 @@ final class Settings
             $style = self::DEFAULT_STYLE;
         }
 
+        $snowDefault = $input['snowDefault'] ?? self::DEFAULT_SNOW_ENABLED;
+        if ($snowDefault !== 'Y' && $snowDefault !== 'N') {
+            $errors[] = Loc::getMessage('EFREMOZ_NEWYEAR_ERR_SNOW_DEFAULT') ?: 'Некорректное значение «Снег у сотрудников по умолчанию».';
+            $snowDefault = self::DEFAULT_SNOW_ENABLED;
+        }
+
         return [
             [
                 'active' => $active,
                 'from' => $from ?? $fromRaw,
                 'to' => $to ?? $toRaw,
                 'style' => $style,
+                'snowDefault' => $snowDefault,
             ],
             $errors,
         ];
     }
 
-    /** @param array{active:string,from:string,to:string,style:string} $values уже проверенные значения */
+    /** @param array{active:string,from:string,to:string,style:string,snowDefault?:string} $values уже проверенные значения */
     public static function save(array $values): void
     {
         Option::set(self::MODULE_ID, 'active', $values['active']);
         Option::set(self::MODULE_ID, 'period_from', $values['from']);
         Option::set(self::MODULE_ID, 'period_to', $values['to']);
         Option::set(self::MODULE_ID, 'default_style', $values['style']);
+        Option::set(self::MODULE_ID, 'default_enabled', ($values['snowDefault'] ?? self::DEFAULT_SNOW_ENABLED) === 'N' ? 'N' : 'Y');
     }
 
     /** Вернуть значения по умолчанию (стереть сохранённые настройки). */

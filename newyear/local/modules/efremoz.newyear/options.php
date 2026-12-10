@@ -58,6 +58,7 @@ if ($request->isPost() && check_bitrix_sessid()) {
             'from' => $request->getPost('period_from'),
             'to' => $request->getPost('period_to'),
             'style' => $request->getPost('default_style'),
+            'snowDefault' => $request->getPost('default_enabled'),
         ]);
         if ($errors === []) {
             Settings::save($values);
@@ -152,6 +153,21 @@ $tabControl->Begin();
         <td></td>
         <td>
             <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_STYLE_NOTE') ?></div>
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_snow_default"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT') ?></label></td>
+        <td>
+            <select id="efremoz_snow_default" name="default_enabled">
+                <option value="Y"<?= $values['snowDefault'] === 'Y' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_ON') ?></option>
+                <option value="N"<?= $values['snowDefault'] === 'N' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_OFF') ?></option>
+            </select>
+        </td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_NOTE') ?></div>
         </td>
     </tr>
     <?php $tabControl->Buttons(); ?>

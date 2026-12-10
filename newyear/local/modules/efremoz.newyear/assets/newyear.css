@@ -80,7 +80,18 @@
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
     box-sizing: border-box;
+    /* 1.1.1: в покое вся капсула (стрелка + ❄) менее заметна; полная видимость при наведении мышью,
+       клавиатурном фокусе и открытом меню. Переход плавный, ~200 мс. */
+    opacity: 0.4;
+    transition: opacity 200ms ease, box-shadow .15s ease;
 }
+/* hover только для устройств с мышью: на тач-экранах :hover не должен перехватывать первый тап */
+@media (hover: hover) {
+    #efremoz-newyear-ui:hover { opacity: 1; }
+}
+#efremoz-newyear-ui:has(:focus-visible),
+#efremoz-newyear-ui.eny-open,
+#efremoz-newyear-ui:has(#efremoz-newyear-arrow[aria-expanded="true"]) { opacity: 1; }
 #efremoz-newyear-ui.eny-m { --eny-h: 34px; right: 10px; bottom: 76px; }
 #efremoz-newyear-ui.eny-open { box-shadow: 0 0 0 3px rgba(47, 127, 193, 0.45), 0 2px 8px rgba(0, 0, 0, 0.18); }
 
