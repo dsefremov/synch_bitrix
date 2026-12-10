@@ -20,15 +20,10 @@
     if (window.__efremozNewyearLoaded) { return; }
     window.__efremozNewyearLoaded = true;
 
-    var cfg = window.EFREMOZ_NEWYEAR || {};
-    var STORAGE_KEY = cfg.storageKey || 'efremoz.newyear.enabled';
-    var STYLE_KEY = cfg.styleKey || 'efremoz.newyear.style';
-    var MOBILE_MAX_WIDTH = cfg.mobileMaxWidth || 767;
-    // Бюджет частиц: жёсткий потолок независимо от настроек и размера окна.
-    var CAP_DESKTOP = Math.min(100, cfg.particlesDesktop || 100);
-    var CAP_MOBILE = Math.min(20, cfg.particlesMobile || 20);
+    // Настройки с сервера (window.EFREMOZ_NEWYEAR). Читаются при загрузке скрипта и повторно перед стартом (init):
+    // если конфиг окажется ниже скрипта на странице, к моменту init он уже будет на месте.
+    var cfg, STORAGE_KEY, STYLE_KEY, MOBILE_MAX_WIDTH, CAP_DESKTOP, CAP_MOBILE, EXPIRES_AT, MSG, DEFAULT_STYLE;
     var LONG_PRESS_MS = 500;
-    var EXPIRES_AT = Number(cfg.expiresAt) || 0;
     var TAU = Math.PI * 2;
 
     var STYLE_IDS = ['simple', 'crystals', 'fluffy', 'depth', 'sparkle', 'icy', 'festive'];
@@ -36,12 +31,23 @@
         simple: 'Простой', crystals: 'Кристаллы', fluffy: 'Пушистый', depth: 'С глубиной',
         sparkle: 'Блёстки', icy: 'Ледяной', festive: 'Праздничный'
     };
-    var MSG = cfg.messages || {};
     function t(key, def) { return MSG[key] || def; }
     function styleName(id) { return (MSG.styles && MSG.styles[id]) || DEFAULT_NAMES[id]; }
-
     function validStyle(id) { return STYLE_IDS.indexOf(id) !== -1; }
-    var DEFAULT_STYLE = validStyle(cfg.defaultStyle) ? cfg.defaultStyle : 'simple';
+
+    function configure() {
+        cfg = window.EFREMOZ_NEWYEAR || {};
+        STORAGE_KEY = cfg.storageKey || 'efremoz.newyear.enabled';
+        STYLE_KEY = cfg.styleKey || 'efremoz.newyear.style';
+        MOBILE_MAX_WIDTH = cfg.mobileMaxWidth || 767;
+        // Бюджет частиц: жёсткий потолок независимо от настроек и размера окна.
+        CAP_DESKTOP = Math.min(100, cfg.particlesDesktop || 100);
+        CAP_MOBILE = Math.min(20, cfg.particlesMobile || 20);
+        EXPIRES_AT = Number(cfg.expiresAt) || 0;
+        MSG = cfg.messages || {};
+        DEFAULT_STYLE = validStyle(cfg.defaultStyle) ? cfg.defaultStyle : 'simple';
+    }
+    configure();
 
     var mq = function (q) {
         return window.matchMedia ? window.matchMedia(q) : { matches: false, addEventListener: null, addListener: null };
@@ -899,6 +905,7 @@
     }
 
     function init() {
+        configure();
         apply();
         window.addEventListener('resize', onResize);
         if (window.visualViewport) {

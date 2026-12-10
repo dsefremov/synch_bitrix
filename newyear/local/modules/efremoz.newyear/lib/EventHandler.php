@@ -63,7 +63,7 @@ final class EventHandler
             $asset->addString(
                 '<script data-skip-moving="true">window.EFREMOZ_NEWYEAR=' . json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';</script>',
                 true,
-                \Bitrix\Main\Page\AssetLocation::AFTER_JS
+                \Bitrix\Main\Page\AssetLocation::AFTER_CSS // строго до любых JS-файлов, иначе newyear.js не увидит настройки
             );
             $asset->addJs($js . '?v=' . self::mtime($root . $js));
         } catch (\Throwable $e) {

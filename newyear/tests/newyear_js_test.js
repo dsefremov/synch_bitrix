@@ -56,7 +56,7 @@ function makeEnv(opts) {
         return e;
     }
     const doc = {
-        readyState: 'complete', hidden: false,
+        readyState: opts.late ? 'loading' : 'complete', hidden: false,
         documentElement: { clientWidth: opts.w, clientHeight: opts.h },
         body: null, listeners: {},
         createElement: el,
@@ -66,7 +66,7 @@ function makeEnv(opts) {
     doc.body = el('body');
     let raf = null;
     const win = {
-        EFREMOZ_NEWYEAR: opts.cfg || {},
+        EFREMOZ_NEWYEAR: opts.late ? undefined : (opts.cfg || {}),
         document: doc, innerWidth: opts.w, innerHeight: opts.h, devicePixelRatio: 1,
         localStorage: { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
         matchMedia: q => ({ matches: q.includes('reduce') ? !!opts.reduced : q.includes('coarse') ? !!opts.coarse : false, addEventListener() {} }),
@@ -79,7 +79,7 @@ function makeEnv(opts) {
     const sandbox = Object.assign(win, { Math, Date, Object, Array, String, Number, Set, Proxy });
     vm.createContext(sandbox);
     vm.runInContext(code, sandbox, { filename: 'newyear.js' });
-    return { win, doc, store, log, frame: (ts) => { const f = raf; raf = null; if (f) { f(ts); } return !!f; }, els };
+    return { fireLoaded: () => { (doc.listeners.DOMContentLoaded || []).forEach(f => f()); }, win, doc, store, log, frame: (ts) => { const f = raf; raf = null; if (f) { f(ts); } return !!f; }, els };
 }
 
 const styles = ['simple', 'crystals', 'fluffy', 'depth', 'sparkle', 'icy', 'festive'];
@@ -150,6 +150,15 @@ for (const mobile of [false, true]) {
     env = makeEnv({ w: 1440, h: 900, storage: { 'efremoz.newyear.enabled': '0' } });
     const off = env.win.EfremozNewyear.state();
     check('выключено кнопкой: кнопка есть, снега нет', off.button && !off.snow && !off.garland && !off.enabled, JSON.stringify(off));
+}
+
+// 3b) конфиг объявлен ниже скрипта (после его загрузки, до DOMContentLoaded): настройки всё равно применяются
+{
+    const env = makeEnv({ w: 1440, h: 900, late: true });
+    env.win.EFREMOZ_NEWYEAR = { defaultStyle: 'icy', expiresAt: Date.now() + 3600e3, messages: { title: 'Тест' } };
+    env.fireLoaded();
+    const ls = env.win.EfremozNewyear.state();
+    check('конфиг ниже скрипта: стиль по умолчанию и снег применены', ls.defaultStyle === 'icy' && ls.style === 'icy' && ls.snow, JSON.stringify(ls));
 }
 
 // 4) логика меню на заглушках: выбор стиля при выключенном снеге, Esc, клик вне меню, долгое нажатие
