@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Efremoz\Newyear\Assets;
 use Efremoz\Newyear\Settings;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true) {
@@ -84,6 +85,12 @@ if ($errors !== []) {
     ]);
 } elseif ($notice !== '') {
     CAdminMessage::ShowMessage(['TYPE' => 'OK', 'MESSAGE' => $notice]);
+}
+
+// Публичные копии JS и CSS (/local/js/efremoz.newyear) должны совпадать с файлами модуля: иначе файлы модуля заменили
+// без переустановки или обновления (см. Assets). Только предупреждение, ничего не записываем.
+if (!Assets::isPublicCopyActual((string) $_SERVER['DOCUMENT_ROOT'])) {
+    CAdminMessage::ShowMessage(['TYPE' => 'ERROR', 'MESSAGE' => Loc::getMessage('EFREMOZ_NEWYEAR_OPT_ASSETS_STALE')]);
 }
 
 $now = Settings::now();

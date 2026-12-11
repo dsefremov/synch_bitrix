@@ -35,7 +35,7 @@ final class EventHandler
                 return;
             }
             $root = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
-            $base = '/local/js/' . self::MODULE_ID;
+            $base = Assets::PUBLIC_DIR; // публичная копия не зависит от того, где лежит модуль (/bitrix/modules или /local/modules)
             $css = $base . '/newyear.css';
             $js = $base . '/newyear.js';
             if (!is_file($root . $js) || !is_file($root . $css)) {

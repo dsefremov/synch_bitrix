@@ -219,7 +219,7 @@ namespace {
     $check('lang: «Гирлянда у сотрудников по умолчанию»', [$MESS['EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT'] ?? null, $MESS['EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT_ON'] ?? null, $MESS['EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT_OFF'] ?? null], ['Гирлянда у сотрудников по умолчанию:', 'Включена', 'Выключена']);
     $check('lang: «Показывать сотрудникам кнопку управления»', [$MESS['EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON'] ?? null, $MESS['EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON_YES'] ?? null, $MESS['EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON_NO'] ?? null], ['Показывать сотрудникам кнопку управления:', 'Да', 'Нет']);
     include __DIR__ . '/../local/modules/efremoz.newyear/install/version.php';
-    $check('version.php 1.1.3', $arModuleVersion['VERSION'] ?? null, '1.1.3');
+    $check('version.php 1.2.0', $arModuleVersion['VERSION'] ?? null, '1.2.0');
 
     echo $fail === 0 ? "OK: {$total} проверок\n" : "ПРОВАЛЕНО: {$fail} из {$total}\n";
     exit($fail === 0 ? 0 : 1);

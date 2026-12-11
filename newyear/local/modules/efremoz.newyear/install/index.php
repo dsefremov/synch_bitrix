@@ -6,6 +6,12 @@ use Bitrix\Main\Config\Option;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ModuleManager;
+use Efremoz\Newyear\Assets;
+use Efremoz\Newyear\Requirements;
+
+// Установщик запускается до подключения модуля (include.php и автозагрузка ещё не работают).
+require_once __DIR__ . '/../lib/Assets.php';
+require_once __DIR__ . '/../lib/Requirements.php';
 
 Loc::loadMessages(__FILE__);
 
@@ -15,6 +21,9 @@ Loc::loadMessages(__FILE__);
  * При установке регистрируется обработчик main:OnProlog, который через \Bitrix\Main\Page\Asset
  * подключает assets/newyear.css и assets/newyear.js (копии лежат в /local/js/efremoz.newyear). Ядро и шаблоны не меняются.
  * Настройки (период, стиль по умолчанию, активность): options.php; при удалении модуля удаляются.
+ * Модуль работает и из /bitrix/modules (установка из Маркета), и из /local/modules (ручная установка): публичные копии
+ * ассетов всегда берутся из каталога assets рядом с этим установщиком и кладутся в Assets::PUBLIC_DIR.
+ * Требования: PHP 8.2+, main 22.100.0+ (Requirements). SQL и собственных таблиц нет, СУБД значения не имеет.
  */
 class efremoz_newyear extends CModule
 {
@@ -24,7 +33,7 @@ class efremoz_newyear extends CModule
     public $MODULE_NAME;
     public $MODULE_DESCRIPTION;
     public $PARTNER_NAME = 'efremoz';
-    public $PARTNER_URI = '';
+    public $PARTNER_URI = 'https://efremoz.com';
 
     private const HANDLERS = [
         ['main', 'OnProlog', 'Efremoz\\Newyear\\EventHandler', 'onProlog'],
@@ -42,6 +51,19 @@ class efremoz_newyear extends CModule
 
     public function DoInstall(): bool
     {
+        global $APPLICATION;
+
+        $unmet = Requirements::unmet(PHP_VERSION_ID, (string) ModuleManager::getVersion('main'));
+        if ($unmet !== []) {
+            $messages = [];
+            foreach ($unmet as $code) {
+                $messages[] = (string) Loc::getMessage('EFREMOZ_NEWYEAR_INSTALL_ERR_' . $code);
+            }
+            $APPLICATION->ThrowException(implode(' ', $messages));
+
+            return false;
+        }
+
         ModuleManager::registerModule($this->MODULE_ID);
         $this->InstallEvents();
         $this->InstallFiles();
@@ -60,21 +82,27 @@ class efremoz_newyear extends CModule
     }
 
     /**
-     * Штатный nginx Битрикс24 закрывает /local/modules/ от прямого доступа (location internal),
-     * поэтому JS и CSS копируются в /local/js/efremoz.newyear/ (вне ядра /bitrix).
+     * Штатный nginx Битрикс24 закрывает /local/modules/ и /bitrix/modules/ от прямого доступа,
+     * поэтому JS и CSS копируются в Assets::PUBLIC_DIR (/local/js/efremoz.newyear/, вне ядра /bitrix).
+     * Источник копии — assets рядом с установщиком, где бы ни лежал модуль.
      */
-    public const PUBLIC_ASSETS_DIR = '/local/js/efremoz.newyear';
-
     public function InstallFiles(): bool
     {
-        CopyDirFiles(__DIR__ . '/../assets', $_SERVER['DOCUMENT_ROOT'] . self::PUBLIC_ASSETS_DIR, true, true);
+        CopyDirFiles(__DIR__ . '/../assets', $_SERVER['DOCUMENT_ROOT'] . Assets::PUBLIC_DIR, true, true);
 
         return true;
     }
 
     public function UnInstallFiles(): bool
     {
-        DeleteDirFilesEx(self::PUBLIC_ASSETS_DIR);
+        DeleteDirFilesEx(Assets::PUBLIC_DIR);
+        // каталоги /local/js и /local, если их создали мы и они остались пустыми, не оставляем (rmdir не трогает непустые)
+        $root = rtrim((string) $_SERVER['DOCUMENT_ROOT'], '/');
+        foreach (['/local/js', '/local'] as $dir) {
+            if (is_dir($root . $dir) && count((array) scandir($root . $dir)) === 2) {
+                @rmdir($root . $dir);
+            }
+        }
 
         return true;
     }
