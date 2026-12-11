@@ -56,8 +56,8 @@ namespace {
 
     // ---------- установщик ----------
     $idx = (string) file_get_contents($root . '/install/index.php');
-    $check('PARTNER_NAME = efremoz', (bool) preg_match("/\\\$PARTNER_NAME = 'efremoz';/", $idx), true);
-    $check('PARTNER_URI = https://efremoz.com', (bool) preg_match("~\\\$PARTNER_URI = 'https://efremoz\\.com';~", $idx), true);
+    $check('PARTNER_NAME = efremoz', (bool) preg_match('/\$this->PARTNER_NAME = "efremoz";/', $idx), true);
+    $check('PARTNER_URI = https://efremoz.com', (bool) preg_match('~\$this->PARTNER_URI = "https://efremoz\.com";~', $idx), true);
     $check('класс установщика efremoz_newyear', str_contains($idx, 'class efremoz_newyear extends CModule'), true);
     $check('конструктор __construct, не PHP4-стиль', str_contains($idx, 'public function __construct()'), true);
     $check('ID модуля не изменён', str_contains($idx, "public \$MODULE_ID = 'efremoz.newyear';"), true);

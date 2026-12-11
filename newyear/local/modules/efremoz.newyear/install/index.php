@@ -32,8 +32,8 @@ class efremoz_newyear extends CModule
     public $MODULE_VERSION_DATE;
     public $MODULE_NAME;
     public $MODULE_DESCRIPTION;
-    public $PARTNER_NAME = 'efremoz';
-    public $PARTNER_URI = 'https://efremoz.com';
+    public $PARTNER_NAME;
+    public $PARTNER_URI;
 
     private const HANDLERS = [
         ['main', 'OnProlog', 'Efremoz\\Newyear\\EventHandler', 'onProlog'],
@@ -47,6 +47,9 @@ class efremoz_newyear extends CModule
         $this->MODULE_VERSION_DATE = $arModuleVersion['VERSION_DATE'];
         $this->MODULE_NAME = Loc::getMessage('EFREMOZ_NEWYEAR_MODULE_NAME');
         $this->MODULE_DESCRIPTION = Loc::getMessage('EFREMOZ_NEWYEAR_MODULE_DESCRIPTION');
+        // Маркет проверяет, что PARTNER_NAME и PARTNER_URI присваиваются в конструкторе (двойные кавычки, как в типовых модулях).
+        $this->PARTNER_NAME = "efremoz";
+        $this->PARTNER_URI = "https://efremoz.com";
     }
 
     public function DoInstall(): bool
