@@ -88,9 +88,9 @@ def validate_module(files):
         if r not in files:
             fail(f'нет обязательного файла {r}')
     idx = files['install/index.php'].decode()
-    if not re.search(r"""\$PARTNER_NAME\s*=\s*['"][^'"]+['"]""", idx):
+    if not re.search(r"""\$this->PARTNER_NAME\s*=\s*['"][^'"]+['"]""", idx):
         fail('install/index.php: PARTNER_NAME не задан')
-    if not re.search(r"""\$PARTNER_URI\s*=\s*['"]https?://[^'"]+['"]""", idx):
+    if not re.search(r"""\$this->PARTNER_URI\s*=\s*['"]https?://[^'"]+['"]""", idx):
         fail('install/index.php: PARTNER_URI не задан (Маркет отвергнет архив: «Неверное содержимое архива с обновлением»)')
     if 'class efremoz_newyear extends CModule' not in idx:
         fail('install/index.php: класс установщика должен называться efremoz_newyear')
