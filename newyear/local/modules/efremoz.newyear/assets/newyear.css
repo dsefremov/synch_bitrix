@@ -234,6 +234,50 @@
 #efremoz-newyear-menu .eny-check { width: 18px; height: 18px; flex: none; visibility: hidden; }
 #efremoz-newyear-menu .eny-selected .eny-check { visibility: visible; }
 #efremoz-newyear-menu .eny-check svg { display: block; }
+/* 1.1.3: переключатели «Снег» и «Гирлянда» в меню */
+#efremoz-newyear-menu .eny-switch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    height: 44px;
+    min-height: 44px;
+    padding: 0 10px 0 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+@media (hover: hover) {
+    #efremoz-newyear-menu .eny-switch:hover { background: #f1f6fb; }
+}
+#efremoz-newyear-menu .eny-switch-name { font-weight: 600; font-size: 14px; }
+#efremoz-newyear-menu .eny-switch-track {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: #c5d0da;
+    flex: none;
+    transition: background-color .15s ease;
+}
+#efremoz-newyear-menu .eny-switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    transition: transform .15s ease;
+}
+#efremoz-newyear-menu .eny-switch[aria-checked="true"] .eny-switch-track { background: #2f7fc1; }
+#efremoz-newyear-menu .eny-switch[aria-checked="true"] .eny-switch-knob { transform: translateX(18px); }
+#efremoz-newyear-menu .eny-menu-sep { height: 1px; margin: 6px 4px; background: #e6edf3; }
+
 #efremoz-newyear-menu .eny-menu-hint {
     margin: 6px 4px 2px;
     padding: 8px 6px 4px;

@@ -1,6 +1,6 @@
 /*
  * efremoz.newyear — «Новогоднее настроение»: снег шести стилей (один canvas, без WebGL), гирлянда вдоль верхней панели,
- * кнопка-снежинка (вкл/выкл) и меню выбора стиля. Без зависимостей. Только верхнее окно.
+ * кнопка-снежинка (вкл/выкл всего сразу) и меню: переключатели «Снег» и «Гирлянда», выбор стиля. Без зависимостей. Только верхнее окно.
  *
  * Решение «показывать или нет» принимает сервер (активность модуля и период по часовому поясу портала):
  * этот файл вообще не подключается вне периода. В JS приходит window.EFREMOZ_NEWYEAR:
@@ -10,6 +10,12 @@
  * Приоритет стиля: выбор сотрудника (localStorage) > defaultStyle > «Простой».
  * Удалённые в 1.1.1 стили «Пушистый» и «С глубиной» в localStorage или defaultStyle считаются невалидными → следующий по приоритету.
  * Приоритет вкл/выкл: выбор сотрудника (localStorage) > defaultEnabled > включено.
+ *   defaultGarland — «Гирлянда у сотрудников по умолчанию» (true/false); showButton — «Показывать сотрудникам кнопку управления».
+ * Снег и гирлянда (1.1.3) включаются независимо: снег — localStorage efremoz.newyear.enabled (старый ключ, прежние значения
+ *   '1'/'0' действуют как раньше), гирлянда — efremoz.newyear.garland. Нет ключа гирлянды → прежний общий выбор enabled
+ *   (миграция со старых версий, где ❄ выключала всё), иначе defaultGarland.
+ * При showButton=false кнопки и меню нет в DOM, снег и гирлянда строго по настройкам администратора; личные значения
+ *   в localStorage игнорируются и не изменяются.
  */
 (function () {
     'use strict';
@@ -25,7 +31,8 @@
 
     // Настройки с сервера (window.EFREMOZ_NEWYEAR). Читаются при загрузке скрипта и повторно перед стартом (init):
     // если конфиг окажется ниже скрипта на странице, к моменту init он уже будет на месте.
-    var cfg, STORAGE_KEY, STYLE_KEY, MOBILE_MAX_WIDTH, CAP_DESKTOP, CAP_MOBILE, EXPIRES_AT, MSG, DEFAULT_STYLE, DEFAULT_ENABLED;
+    var cfg, STORAGE_KEY, STYLE_KEY, GARLAND_KEY, MOBILE_MAX_WIDTH, CAP_DESKTOP, CAP_MOBILE, EXPIRES_AT, MSG, DEFAULT_STYLE, DEFAULT_ENABLED;
+    var DEFAULT_GARLAND, SHOW_BUTTON;
     var LONG_PRESS_MS = 500;
     var TAU = Math.PI * 2;
 
@@ -42,6 +49,7 @@
         cfg = window.EFREMOZ_NEWYEAR || {};
         STORAGE_KEY = cfg.storageKey || 'efremoz.newyear.enabled';
         STYLE_KEY = cfg.styleKey || 'efremoz.newyear.style';
+        GARLAND_KEY = cfg.garlandKey || 'efremoz.newyear.garland';
         MOBILE_MAX_WIDTH = cfg.mobileMaxWidth || 767;
         // Бюджет частиц: жёсткий потолок независимо от настроек и размера окна.
         CAP_DESKTOP = Math.min(100, cfg.particlesDesktop || 100);
@@ -50,6 +58,8 @@
         MSG = cfg.messages || {};
         DEFAULT_STYLE = validStyle(cfg.defaultStyle) ? cfg.defaultStyle : 'simple';
         DEFAULT_ENABLED = parseEnabled(cfg.defaultEnabled, true);
+        DEFAULT_GARLAND = parseEnabled(cfg.defaultGarland, true);
+        SHOW_BUTTON = parseEnabled(cfg.showButton, true);
     }
     /** true/false, 'Y'/'N', 1/0, '1'/'0'; всё прочее (нет значения, мусор) → def. */
     function parseEnabled(v, def) {
@@ -72,15 +82,37 @@
     function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
     // ---------- хранилище ----------
-    function readEnabled() {
-        var v = null;
-        try { v = window.localStorage.getItem(STORAGE_KEY); } catch (e) { /* нет доступа к localStorage */ }
-        // свой выбор сотрудника ('1'/'0') важнее настройки; нет выбора или мусор → «Снег у сотрудников по умолчанию»
-        return parseEnabled(v, DEFAULT_ENABLED);
+    function readStored(key) {
+        try { return window.localStorage.getItem(key); } catch (e) { return null; /* нет доступа к localStorage */ }
     }
-    function writeEnabled(on) {
-        try { window.localStorage.setItem(STORAGE_KEY, on ? '1' : '0'); } catch (e) { /* приватный режим */ }
+    function writeStored(key, on) {
+        try { window.localStorage.setItem(key, on ? '1' : '0'); } catch (e) { /* приватный режим */ }
     }
+    /** Снег: кнопка скрыта → строго настройка администратора; иначе свой выбор ('1'/'0') > «Снег у сотрудников по умолчанию». */
+    function readSnow() {
+        if (!SHOW_BUTTON) { return DEFAULT_ENABLED; }
+        return parseEnabled(readStored(STORAGE_KEY), DEFAULT_ENABLED);
+    }
+    /**
+     * Гирлянда: кнопка скрыта → строго настройка администратора; иначе свой выбор в ключе гирлянды >
+     * прежний общий выбор (старый enabled '1'/'0') > «Гирлянда у сотрудников по умолчанию».
+     */
+    function readGarland() {
+        if (!SHOW_BUTTON) { return DEFAULT_GARLAND; }
+        var g = readStored(GARLAND_KEY);
+        if (g === '1' || g === '0') { return g === '1'; }
+        return parseEnabled(readStored(STORAGE_KEY), DEFAULT_GARLAND);
+    }
+    function writeSnow(on) {
+        // пока своего ключа гирлянды нет, она наследует общий enabled: перед записью снега фиксируем текущее
+        // состояние гирлянды в её ключе, чтобы переключение снега не меняло гирлянду
+        var g = readStored(GARLAND_KEY);
+        if (g !== '1' && g !== '0') { writeGarland(readGarland()); }
+        writeStored(STORAGE_KEY, on);
+    }
+    function writeGarland(on) { writeStored(GARLAND_KEY, on); }
+    /** Совместимость: «эффекты включены» = включён снег. */
+    function readEnabled() { return readSnow(); }
     function readStyle() {
         try {
             var v = window.localStorage.getItem(STYLE_KEY);
@@ -591,6 +623,7 @@
 
     // ---------- кнопка ❄, капсула со стрелкой и меню ----------
     var ui = null, button = null, arrow = null, menu = null, items = {};
+    var switches = {}; // переключатели меню: snow, garland
     var menuOpen = false;
     var longFired = false, pressTimer = 0, pressX = 0, pressY = 0;
 
@@ -635,6 +668,13 @@
         title.className = 'eny-menu-title';
         title.textContent = t('title', 'Стиль снега');
         menu.appendChild(title);
+        // 1.1.3: два независимых переключателя «Снег» и «Гирлянда»
+        menu.appendChild(buildSwitch('snow', t('snow', 'Снег')));
+        menu.appendChild(buildSwitch('garland', t('garland', 'Гирлянда')));
+        var sep = document.createElement('div');
+        sep.className = 'eny-menu-sep';
+        sep.setAttribute('role', 'separator');
+        menu.appendChild(sep);
         for (var i = 0; i < STYLE_IDS.length; i++) {
             (function (id) {
                 var it = document.createElement('button');
@@ -677,8 +717,38 @@
         return menu;
     }
 
+    /** Переключатель в меню: button role=menuitemcheckbox, работает мышью, тачем, Enter и Space. */
+    function buildSwitch(kind, label) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'eny-switch';
+        b.id = 'efremoz-newyear-switch-' + kind;
+        b.setAttribute('role', 'menuitemcheckbox');
+        b.setAttribute('data-switch', kind);
+        var name = document.createElement('span');
+        name.className = 'eny-switch-name';
+        name.textContent = label;
+        var track = document.createElement('span');
+        track.className = 'eny-switch-track';
+        track.setAttribute('aria-hidden', 'true');
+        var knob = document.createElement('span');
+        knob.className = 'eny-switch-knob';
+        track.appendChild(knob);
+        b.appendChild(name); b.appendChild(track);
+        b.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (kind === 'snow') { writeSnow(!readSnow()); } else { writeGarland(!readGarland()); }
+            apply();
+            b.focus();
+        });
+        switches[kind] = b;
+        return b;
+    }
+
     function buildUi() {
         if (ui) { return; }
+        if (!SHOW_BUTTON) { return; } // «Показывать сотрудникам кнопку управления» = Нет: кнопки и меню нет в DOM
         ui = document.createElement('div');
         ui.id = 'efremoz-newyear-ui';
 
@@ -705,7 +775,10 @@
             e.stopPropagation();
             if (longFired) { longFired = false; return; } // клик после долгого нажатия, меню уже открыто
             closeMenu();
-            writeEnabled(!readEnabled());
+            // ❄ включает или выключает всё сразу: если хоть что-то включено — выключить оба, иначе включить оба
+            var all = !(readSnow() || readGarland());
+            writeSnow(all);
+            writeGarland(all);
             apply();
         });
         button.addEventListener('pointerdown', onPressStart);
@@ -735,7 +808,7 @@
         document.removeEventListener('pointerdown', onOutside, true);
         document.removeEventListener('keydown', onEsc, true);
         if (ui && ui.parentNode) { ui.parentNode.removeChild(ui); }
-        ui = null; button = null; arrow = null; menu = null; items = {};
+        ui = null; button = null; arrow = null; menu = null; items = {}; switches = {};
     }
 
     // Долгое нажатие на ❄ (≈ 500 мс) на тач-устройствах открывает меню.
@@ -777,7 +850,7 @@
         arrow.setAttribute('aria-expanded', 'true');
         updateMenu();
         if (focusItem) {
-            var cur = items[readStyle()];
+            var cur = switches.snow || items[readStyle()];
             if (cur) { cur.focus(); }
         }
     }
@@ -806,7 +879,7 @@
         var k = e.key;
         if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Home' && k !== 'End') { return; }
         e.preventDefault();
-        var list = STYLE_IDS.map(function (id) { return items[id]; });
+        var list = [switches.snow, switches.garland].concat(STYLE_IDS.map(function (id) { return items[id]; })).filter(Boolean);
         var idx = list.indexOf(document.activeElement);
         if (k === 'ArrowDown') { idx = (idx + 1) % list.length; }
         else if (k === 'ArrowUp') { idx = idx <= 0 ? list.length - 1 : idx - 1; }
@@ -815,18 +888,28 @@
         list[idx].focus();
     }
 
-    /** Выбор стиля: сохраняется для сотрудника и сразу применяется; выключенный снег включается. */
+    /** Выбор стиля: сохраняется для сотрудника и сразу применяется; выключенный снег включается (гирлянда не меняется). */
     function selectStyle(id) {
         if (!validStyle(id)) { return; }
         writeStyle(id);
-        if (!readEnabled()) { writeEnabled(true); }
+        if (!readSnow()) { writeSnow(true); }
         closeMenu();
         apply();
         restyleSnow();
         if (arrow) { arrow.focus(); }
     }
 
+    function updateSwitches() {
+        var st = { snow: readSnow(), garland: readGarland() };
+        for (var k in st) {
+            if (!Object.prototype.hasOwnProperty.call(st, k) || !switches[k]) { continue; }
+            switches[k].setAttribute('aria-checked', st[k] ? 'true' : 'false');
+            switches[k].classList.toggle('eny-on', st[k]);
+        }
+    }
+
     function updateMenu() {
+        updateSwitches();
         var cur = readStyle();
         for (var i = 0; i < STYLE_IDS.length; i++) {
             var it = items[STYLE_IDS[i]];
@@ -857,6 +940,7 @@
 
     function updateUi(on) {
         if (!button) { return; }
+        // зачёркнутая ❄ только когда выключены и снег, и гирлянда
         button.classList.toggle('eny-off', !on);
         var label = on ? t('toggle_off', 'Выключить новогодние эффекты') : t('toggle_on', 'Включить новогодние эффекты');
         button.setAttribute('aria-label', label);
@@ -889,21 +973,16 @@
         }
         buildUi();
         placeUi();
-        var on = readEnabled();
-        updateUi(on);
-        if (on) {
-            startSnow();
-            buildGarland();
-        } else {
-            removeSnow();
-            removeGarland();
-        }
+        var snowOn = readSnow(), garlandOn = readGarland();
+        updateUi(snowOn || garlandOn);
+        if (snowOn) { startSnow(); } else { removeSnow(); }
+        if (garlandOn) { buildGarland(); } else { removeGarland(); }
     }
 
     function onResize() {
         placeUi();
         if (snow.canvas) { resizeSnow(); }
-        if (garland) { removeGarland(); if (readEnabled() && !reducedMotion.matches && !dead) { buildGarland(); } }
+        if (garland) { removeGarland(); if (readGarland() && !reducedMotion.matches && !dead) { buildGarland(); } }
     }
 
     function onVisibility() {
@@ -931,7 +1010,7 @@
         listen(reducedMotion, apply);
         listen(coarse, onResize);
         window.addEventListener('storage', function (e) {
-            if (e.key === STORAGE_KEY) { apply(); }
+            if (e.key === STORAGE_KEY || e.key === GARLAND_KEY || e.key === null) { apply(); }
             if (e.key === STYLE_KEY) { restyleSnow(); updateMenu(); }
         });
         // конец периода при открытой вкладке (момент приходит с сервера, сравнение по абсолютному времени)
@@ -942,8 +1021,13 @@
     window.EfremozNewyear = {
         state: function () {
             return {
-                enabled: readEnabled(),
+                enabled: readSnow(),
+                snowOn: readSnow(),
+                garlandOn: readGarland(),
                 defaultEnabled: DEFAULT_ENABLED,
+                defaultGarland: DEFAULT_GARLAND,
+                showButton: SHOW_BUTTON,
+                ui: !!ui,
                 style: readStyle(),
                 defaultStyle: DEFAULT_STYLE,
                 reducedMotion: !!reducedMotion.matches,

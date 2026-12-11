@@ -50,12 +50,15 @@ final class EventHandler
             $config = [
                 'defaultStyle' => $settings['style'],
                 'defaultEnabled' => $settings['snowDefault'] === 'Y',
+                'defaultGarland' => $settings['garlandDefault'] === 'Y',
+                'showButton' => $settings['showButton'] === 'Y',
                 'expiresAt' => $end !== null ? $end->getTimestamp() * 1000 : 0,
                 'particlesDesktop' => self::PARTICLES_DESKTOP,
                 'particlesMobile' => self::PARTICLES_MOBILE,
                 'mobileMaxWidth' => self::MOBILE_MAX_WIDTH,
                 'storageKey' => 'efremoz.newyear.enabled',
                 'styleKey' => 'efremoz.newyear.style',
+                'garlandKey' => 'efremoz.newyear.garland',
                 'messages' => self::messages(),
             ];
 
@@ -75,7 +78,7 @@ final class EventHandler
     /** @return array<string,mixed> тексты интерфейса для JS (lang/ru/lib/EventHandler.php и Settings.php) */
     private static function messages(): array
     {
-        $keys = ['TITLE', 'HINT', 'DEFAULT', 'TIP', 'TOGGLE_ON', 'TOGGLE_OFF', 'MENU'];
+        $keys = ['TITLE', 'HINT', 'DEFAULT', 'TIP', 'TOGGLE_ON', 'TOGGLE_OFF', 'MENU', 'SNOW', 'GARLAND'];
         $m = [];
         foreach ($keys as $k) {
             $m[strtolower($k)] = (string) Loc::getMessage('EFREMOZ_NEWYEAR_JS_' . $k);

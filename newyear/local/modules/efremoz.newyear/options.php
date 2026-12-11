@@ -59,6 +59,8 @@ if ($request->isPost() && check_bitrix_sessid()) {
             'to' => $request->getPost('period_to'),
             'style' => $request->getPost('default_style'),
             'snowDefault' => $request->getPost('default_enabled'),
+            'garlandDefault' => $request->getPost('default_garland'),
+            'showButton' => $request->getPost('show_button'),
         ]);
         if ($errors === []) {
             Settings::save($values);
@@ -168,6 +170,36 @@ $tabControl->Begin();
         <td></td>
         <td>
             <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SNOW_DEFAULT_NOTE') ?></div>
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_garland_default"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT') ?></label></td>
+        <td>
+            <select id="efremoz_garland_default" name="default_garland">
+                <option value="Y"<?= $values['garlandDefault'] === 'Y' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT_ON') ?></option>
+                <option value="N"<?= $values['garlandDefault'] === 'N' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT_OFF') ?></option>
+            </select>
+        </td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_GARLAND_DEFAULT_NOTE') ?></div>
+        </td>
+    </tr>
+    <tr>
+        <td><label for="efremoz_show_button"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON') ?></label></td>
+        <td>
+            <select id="efremoz_show_button" name="show_button">
+                <option value="Y"<?= $values['showButton'] === 'Y' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON_YES') ?></option>
+                <option value="N"<?= $values['showButton'] === 'N' ? ' selected' : '' ?>><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON_NO') ?></option>
+            </select>
+        </td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>
+            <div style="<?= $noteStyle ?>"><?= Loc::getMessage('EFREMOZ_NEWYEAR_OPT_SHOW_BUTTON_NOTE') ?></div>
         </td>
     </tr>
     <?php $tabControl->Buttons(); ?>

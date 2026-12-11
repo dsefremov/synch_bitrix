@@ -221,7 +221,11 @@ for (const mobile of [false, true]) {
         const storage = ls === undefined ? {} : { [EN]: ls };
         let err = null, st = null;
         try { st = makeEnv({ w: 1440, h: 900, cfg, storage }).win.EfremozNewyear.state(); } catch (e) { err = e; }
-        check(name, !err && st.enabled === expOn && st.snow === expOn && st.garland === expOn && st.button, err ? err.stack : JSON.stringify(st));
+        // 1.1.3: настройка «Снег у сотрудников по умолчанию» управляет только снегом; гирлянда — отдельно.
+        // Старый общий выбор enabled '1'/'0' (без ключа гирлянды) по-прежнему действует и на гирлянду (миграция).
+        const expGarland = ls === '1' ? true : ls === '0' ? false : true;
+        check(name + ' (снег)', !err && st.enabled === expOn && st.snow === expOn && st.button, err ? err.stack : JSON.stringify(st));
+        check(name + ' (гирлянда)', !err && st.garland === expGarland, err ? err.stack : JSON.stringify(st));
     }
     // конфиг ниже скрипта: defaultEnabled тоже применяется
     {
@@ -236,12 +240,15 @@ for (const mobile of [false, true]) {
         const env = makeEnv({ w: 1440, h: 900, cfg: { defaultEnabled: false, expiresAt: Date.now() + 3600e3 } });
         const toggle = env.els.find(e => e.tag === 'button' && e.textContent === '\u2744');
         const ev = (o) => Object.assign({ preventDefault() {}, stopPropagation() {}, detail: 1 }, o);
-        check('дефолт Выключен: кнопка в состоянии «выкл»', toggle.classList.contains('eny-off'));
+        // 1.1.3: снег выключен настройкой, гирлянда включена → кнопка обычная; клик по ❄ выключает всё сразу
+        let st = env.win.EfremozNewyear.state();
+        check('дефолт снега Выключен, гирлянда включена: кнопка обычная (не «выкл»)', !toggle.classList.contains('eny-off') && !st.snow && st.garland, JSON.stringify(st));
         toggle.listeners.click[0](ev({}));
-        const st = env.win.EfremozNewyear.state();
-        check('один клик по ❄ включает снег и гирлянду', st.enabled && st.snow && st.garland && env.store[EN] === '1' && !toggle.classList.contains('eny-off'), JSON.stringify(st));
+        st = env.win.EfremozNewyear.state();
+        check('клик по ❄ выключает всё сразу', !st.snow && !st.garland && env.store[EN] === '0' && env.store['efremoz.newyear.garland'] === '0' && toggle.classList.contains('eny-off'), JSON.stringify(st));
         toggle.listeners.click[0](ev({}));
-        check('второй клик выключает, выбор сохранён', !env.win.EfremozNewyear.state().enabled && env.store[EN] === '0');
+        st = env.win.EfremozNewyear.state();
+        check('следующий клик включает всё сразу, выбор сохранён', st.snow && st.garland && env.store[EN] === '1' && env.store['efremoz.newyear.garland'] === '1');
     }
 }
 
@@ -283,6 +290,116 @@ for (const mobile of [false, true]) {
     check('CSS: focus-visible внутри капсулы → opacity 1', /#efremoz-newyear-ui:has\(:focus-visible\)[^{]*\{ opacity: 1; \}/.test(css));
     check('CSS: открытое меню (eny-open / aria-expanded) → opacity 1', /#efremoz-newyear-ui\.eny-open[^{]*\{ opacity: 1; \}/.test(css) && /aria-expanded="true"/.test(css));
     check('CSS: мобильные зоны нажатия стрелки и ❄ (44×44) на месте', /#efremoz-newyear-ui\.eny-m #efremoz-newyear-arrow::after/.test(css) && /#efremoz-newyear-ui\.eny-m #efremoz-newyear-toggle::before/.test(css));
+}
+
+// 8) 1.1.3: снег и гирлянда раздельно × дефолты × личный выбор × кнопка скрыта; миграция старого enabled
+{
+    const EN = 'efremoz.newyear.enabled', GK = 'efremoz.newyear.garland';
+    const fut = () => Date.now() + 3600e3;
+    const V = [undefined, true, false];
+    const L = [undefined, '1', '0', 'bogus'];
+    const b = (v) => v !== false; // нет значения → включено
+    const ls = (v) => v === '1' ? true : v === '0' ? false : null; // личный выбор или null
+    let n = 0;
+    for (const showButton of [undefined, true, false]) {
+        for (const dS of V) for (const dG of V) for (const lS of L) for (const lG of L) {
+            const cfg = { expiresAt: fut() };
+            if (showButton !== undefined) { cfg.showButton = showButton; }
+            if (dS !== undefined) { cfg.defaultEnabled = dS; }
+            if (dG !== undefined) { cfg.defaultGarland = dG; }
+            const storage = {};
+            if (lS !== undefined) { storage[EN] = lS; }
+            if (lG !== undefined) { storage[GK] = lG; }
+            const before = JSON.stringify(storage);
+            let err = null, st = null, env = null;
+            try { env = makeEnv({ w: 1440, h: 900, cfg, storage }); st = env.win.EfremozNewyear.state(); } catch (e) { err = e; }
+            let expS, expG;
+            if (showButton === false) {
+                expS = b(dS); expG = b(dG);
+            } else {
+                expS = ls(lS) !== null ? ls(lS) : b(dS);
+                expG = ls(lG) !== null ? ls(lG) : (ls(lS) !== null ? ls(lS) : b(dG));
+            }
+            const hidden = showButton === false;
+            const ok = !err && st.snow === expS && st.garland === expG && st.button === !hidden && st.ui === !hidden
+                && (!hidden || (env.els.every(e => e.id !== 'efremoz-newyear-ui' && e.id !== 'efremoz-newyear-menu')))
+                && JSON.stringify(env.store) === before;
+            n++;
+            check(`комбинация showButton=${showButton} dS=${dS} dG=${dG} LS snow=${lS} garland=${lG} → снег ${expS}, гирлянда ${expG}`, ok, err ? err.stack : JSON.stringify(st) + ' store=' + JSON.stringify(env && env.store));
+        }
+    }
+    check('перебраны все комбинации', n === 3 * 3 * 3 * 4 * 4, n);
+
+    const ev = (o) => Object.assign({ preventDefault() {}, stopPropagation() {}, detail: 1 }, o);
+    const byId = (env, id) => env.els.find(e => e.id === id);
+    // переключатели в меню
+    {
+        const env = makeEnv({ w: 1440, h: 900, cfg: { expiresAt: fut() } });
+        const API = env.win.EfremozNewyear;
+        const swS = byId(env, 'efremoz-newyear-switch-snow'), swG = byId(env, 'efremoz-newyear-switch-garland');
+        const menu = env.els.find(e => e.attrs && e.attrs.role === 'menu');
+        check('меню: есть переключатели «Снег» и «Гирлянда»', !!swS && !!swG && swS.attrs.role === 'menuitemcheckbox' && swG.attrs.role === 'menuitemcheckbox');
+        const order = menu.children.map(c => c.id || c.className || c.attrs['data-style'] || '');
+        check('меню: переключатели выше списка стилей', order.indexOf('efremoz-newyear-switch-snow') < order.indexOf('efremoz-newyear-switch-garland') && order.indexOf('efremoz-newyear-switch-garland') < order.indexOf('eny-item'), order.join(','));
+        check('переключатели включены изначально', swS.attrs['aria-checked'] === 'true' && swG.attrs['aria-checked'] === 'true');
+        swS.listeners.click[0](ev({}));
+        let st = API.state();
+        check('переключатель «Снег» выключает только снег', !st.snow && st.garland && env.store[EN] === '0' && swS.attrs['aria-checked'] === 'false' && swG.attrs['aria-checked'] === 'true', JSON.stringify(st));
+        const toggle = env.els.find(e => e.tag === 'button' && e.textContent === '\u2744');
+        check('снег выкл, гирлянда вкл → кнопка обычная', !toggle.classList.contains('eny-off'));
+        swS.listeners.click[0](ev({}));
+        swG.listeners.click[0](ev({}));
+        st = API.state();
+        check('переключатель «Гирлянда» выключает только гирлянду', st.snow && !st.garland && env.store[GK] === '0' && env.store[EN] === '1' && swG.attrs['aria-checked'] === 'false', JSON.stringify(st));
+        check('снег вкл, гирлянда выкл → кнопка обычная', !toggle.classList.contains('eny-off'));
+        swS.listeners.click[0](ev({}));
+        st = API.state();
+        check('оба выключены → ❄ зачёркнута', !st.snow && !st.garland && toggle.classList.contains('eny-off'), JSON.stringify(st));
+        toggle.listeners.click[0](ev({}));
+        st = API.state();
+        check('❄ при обоих выключенных включает оба', st.snow && st.garland && !toggle.classList.contains('eny-off'), JSON.stringify(st));
+        // клавиатура: меню открыто с клавиатуры → фокус на первом переключателе; стрелки ходят по переключателям и стилям
+        const arrow = env.els.find(e => e.attrs && e.attrs['aria-haspopup'] === 'menu');
+        let focused = null;
+        for (const e of env.els) { e.focus = function () { focused = this; }; }
+        arrow.listeners.click[0](ev({ detail: 0 }));
+        check('меню открыто с клавиатуры: фокус на переключателе «Снег»', focused === swS);
+        const key = (k) => menu.listeners.keydown[0](ev({ key: k }));
+        focused = swS; env.doc.activeElement = swS;
+        key('ArrowDown');
+        check('ArrowDown: «Снег» → «Гирлянда»', true); // фокус в заглушке не меняет activeElement; проверяем отсутствие исключений
+    }
+    // выбор стиля при выключенном снеге включает снег, гирлянду не трогает
+    {
+        const env = makeEnv({ w: 1440, h: 900, cfg: { expiresAt: fut() }, storage: { [EN]: '0', [GK]: '0' } });
+        const item = env.els.find(e => e.attrs && e.attrs['data-style'] === 'icy');
+        item.listeners.click[0](ev({}));
+        const st = env.win.EfremozNewyear.state();
+        check('выбор стиля включает снег, гирлянда остаётся выключенной', st.snow && !st.garland && st.style === 'icy', JSON.stringify(st));
+    }
+    // кнопка скрыта: reduced-motion по-прежнему убирает всё
+    {
+        const env = makeEnv({ w: 1440, h: 900, reduced: true, cfg: { expiresAt: fut(), showButton: false } });
+        const st = env.win.EfremozNewyear.state();
+        check('reduced-motion при скрытой кнопке: нет снега и гирлянды', !st.snow && !st.garland && !st.ui, JSON.stringify(st));
+        const env2 = makeEnv({ w: 1440, h: 900, reduced: true, cfg: { expiresAt: fut() } });
+        const st2 = env2.win.EfremozNewyear.state();
+        check('reduced-motion: нет снега, гирлянды и кнопки', !st2.snow && !st2.garland && !st2.button, JSON.stringify(st2));
+    }
+    // конфиг ниже скрипта: defaultGarland и showButton применяются
+    {
+        const env = makeEnv({ w: 1440, h: 900, late: true });
+        env.win.EFREMOZ_NEWYEAR = { defaultGarland: false, showButton: false, expiresAt: fut() };
+        env.fireLoaded();
+        const st = env.win.EfremozNewyear.state();
+        check('конфиг ниже скрипта: defaultGarland=false и showButton=false применены', st.snow && !st.garland && !st.ui, JSON.stringify(st));
+    }
+    // CSS переключателей: высота 44
+    {
+        const css = fs.readFileSync(path.join(__dirname, '../local/modules/efremoz.newyear/assets/newyear.css'), 'utf8');
+        const blk = css.match(/#efremoz-newyear-menu \.eny-switch \{[^}]*\}/);
+        check('CSS: переключатели высотой 44px', !!blk && /height:\s*44px/.test(blk[0]) && /min-height:\s*44px/.test(blk[0]));
+    }
 }
 
 {

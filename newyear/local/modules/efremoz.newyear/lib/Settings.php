@@ -22,17 +22,23 @@ final class Settings
     public const DEFAULT_STYLE = 'simple';
     /** «Снег у сотрудников по умолчанию»: Y — включён, N — выключен. */
     public const DEFAULT_SNOW_ENABLED = 'Y';
+    /** «Гирлянда у сотрудников по умолчанию»: Y — включена, N — выключена. */
+    public const DEFAULT_GARLAND_ENABLED = 'Y';
+    /** «Показывать сотрудникам кнопку управления»: Y — да, N — нет. */
+    public const DEFAULT_SHOW_BUTTON = 'Y';
 
     /** Идентификаторы стилей снега (порядок = порядок в меню и списке настроек). Совпадают с assets/newyear.js. */
     public const STYLES = ['simple', 'crystals', 'sparkle', 'icy', 'festive', 'balls'];
 
-    /** @return array{active:string,from:string,to:string,style:string,snowDefault:string} */
+    /** @return array{active:string,from:string,to:string,style:string,snowDefault:string,garlandDefault:string,showButton:string} */
     public static function get(): array
     {
         $from = Period::normalize(Option::get(self::MODULE_ID, 'period_from', self::DEFAULT_FROM));
         $to = Period::normalize(Option::get(self::MODULE_ID, 'period_to', self::DEFAULT_TO));
         $style = Option::get(self::MODULE_ID, 'default_style', self::DEFAULT_STYLE);
         $snowDefault = Option::get(self::MODULE_ID, 'default_enabled', self::DEFAULT_SNOW_ENABLED);
+        $garlandDefault = Option::get(self::MODULE_ID, 'default_garland', self::DEFAULT_GARLAND_ENABLED);
+        $showButton = Option::get(self::MODULE_ID, 'show_button', self::DEFAULT_SHOW_BUTTON);
 
         return [
             'active' => Option::get(self::MODULE_ID, 'active', self::DEFAULT_ACTIVE) === 'N' ? 'N' : 'Y',
@@ -42,6 +48,9 @@ final class Settings
             // удалённые стили (fluffy, depth) и любой мусор в b_option → «Простой»
             'style' => self::sanitizeStyle($style),
             'snowDefault' => $snowDefault === 'N' ? 'N' : 'Y',
+            // при обновлении с 1.1.2 этих опций ещё нет → значения по умолчанию; мусор в b_option → значение по умолчанию
+            'garlandDefault' => $garlandDefault === 'N' ? 'N' : 'Y',
+            'showButton' => $showButton === 'N' ? 'N' : 'Y',
         ];
     }
 
@@ -55,7 +64,7 @@ final class Settings
      * Проверка введённых значений. Возвращает [нормализованные значения, список ошибок].
      *
      * @param array<string,mixed> $input
-     * @return array{0:array{active:string,from:string,to:string,style:string,snowDefault:string},1:list<string>}
+     * @return array{0:array{active:string,from:string,to:string,style:string,snowDefault:string,garlandDefault:string,showButton:string},1:list<string>}
      */
     public static function validate(array $input): array
     {
@@ -85,6 +94,9 @@ final class Settings
             $snowDefault = self::DEFAULT_SNOW_ENABLED;
         }
 
+        $garlandDefault = self::validateYesNo($input, 'garlandDefault', self::DEFAULT_GARLAND_ENABLED, 'EFREMOZ_NEWYEAR_ERR_GARLAND_DEFAULT', 'Некорректное значение «Гирлянда у сотрудников по умолчанию».', $errors);
+        $showButton = self::validateYesNo($input, 'showButton', self::DEFAULT_SHOW_BUTTON, 'EFREMOZ_NEWYEAR_ERR_SHOW_BUTTON', 'Некорректное значение «Показывать сотрудникам кнопку управления».', $errors);
+
         return [
             [
                 'active' => $active,
@@ -92,12 +104,34 @@ final class Settings
                 'to' => $to ?? $toRaw,
                 'style' => $style,
                 'snowDefault' => $snowDefault,
+                'garlandDefault' => $garlandDefault,
+                'showButton' => $showButton,
             ],
             $errors,
         ];
     }
 
-    /** @param array{active:string,from:string,to:string,style:string,snowDefault?:string} $values уже проверенные значения */
+    /**
+     * Поле «Y»/«N»: нет в форме → значение по умолчанию; не строка или другое значение → ошибка и значение по умолчанию.
+     *
+     * @param array<string,mixed> $input
+     * @param list<string> $errors
+     */
+    private static function validateYesNo(array $input, string $key, string $default, string $messageCode, string $fallback, array &$errors): string
+    {
+        if (!array_key_exists($key, $input) || $input[$key] === null) {
+            return $default;
+        }
+        $v = $input[$key];
+        if ($v === 'Y' || $v === 'N') {
+            return $v;
+        }
+        $errors[] = Loc::getMessage($messageCode) ?: $fallback;
+
+        return $default;
+    }
+
+    /** @param array{active:string,from:string,to:string,style:string,snowDefault?:string,garlandDefault?:string,showButton?:string} $values уже проверенные значения */
     public static function save(array $values): void
     {
         Option::set(self::MODULE_ID, 'active', $values['active']);
@@ -105,6 +139,8 @@ final class Settings
         Option::set(self::MODULE_ID, 'period_to', $values['to']);
         Option::set(self::MODULE_ID, 'default_style', $values['style']);
         Option::set(self::MODULE_ID, 'default_enabled', ($values['snowDefault'] ?? self::DEFAULT_SNOW_ENABLED) === 'N' ? 'N' : 'Y');
+        Option::set(self::MODULE_ID, 'default_garland', ($values['garlandDefault'] ?? self::DEFAULT_GARLAND_ENABLED) === 'N' ? 'N' : 'Y');
+        Option::set(self::MODULE_ID, 'show_button', ($values['showButton'] ?? self::DEFAULT_SHOW_BUTTON) === 'N' ? 'N' : 'Y');
     }
 
     /** Вернуть значения по умолчанию (стереть сохранённые настройки). */
